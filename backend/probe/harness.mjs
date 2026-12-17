@@ -61,13 +61,14 @@ export function demoFixture(origin) {
 /**
  * 启动演示后台并等它就绪。
  * 数据库用 `PARK_BACKEND_TEST_DATABASE_URL` 指向的服务建一个临时库，退出时删除。
+ * `web` 是前端构建目录；给了就由演示后台一并提供页面。
  * @returns {Promise<{ url: string, admin: (method: string, route: string, body?: unknown) => Promise<{ status: number, body: any }>, stop: () => Promise<void> }>}
  */
-export async function startDemoBackend({ fixture, listen = "127.0.0.1:0", binary = demoBinary(), startTimeoutSeconds = 30 }) {
+export async function startDemoBackend({ fixture, listen = "127.0.0.1:0", binary = demoBinary(), startTimeoutSeconds = 30, web = null }) {
   const workdir = mkdtempSync(path.join(tmpdir(), "park-backend-demo-"));
   const fixturePath = path.join(workdir, "fixture.json");
   writeFileSync(fixturePath, JSON.stringify(fixture));
-  const child = spawn(binary, ["--fixture", fixturePath, "--listen", listen], {
+  const child = spawn(binary, ["--fixture", fixturePath, "--listen", listen, ...(web ? ["--web", web] : [])], {
     env: { ...process.env, PARK_BACKEND_DATABASE_URL: "", PARK_BACKEND_ADMIN_TOKEN: DEMO_ADMIN_TOKEN },
     stdio: ["ignore", "pipe", "inherit"],
   });

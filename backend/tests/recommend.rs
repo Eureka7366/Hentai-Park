@@ -181,7 +181,8 @@ async fn crawling_records_hot_ranks_unified_tags_and_facets() {
     assert_eq!(crawl["feeds"], json!(["latest", "hot"]));
     assert_eq!(crawl["ranked"], 3);
 
-    let rows: Vec<(String, Option<i32>, Vec<String>, String, String, String)> = sqlx::query_as(
+    type Row = (String, Option<i32>, Vec<String>, String, String, String);
+    let rows: Vec<Row> = sqlx::query_as(
         "select source_item_id, hot_rank, tags, region, skin, orientation
          from items where source_key in ('rec-jav', 'rec-tube', 'rec-comic') order by source_key, source_item_id",
     )

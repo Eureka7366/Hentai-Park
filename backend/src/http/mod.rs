@@ -8,6 +8,7 @@ pub mod open;
 pub mod probe;
 pub mod public;
 pub mod recommend;
+pub mod web;
 
 use std::{any::Any, time::Duration};
 
@@ -78,6 +79,22 @@ pub fn route_table() -> Vec<Route> {
     use EgressClass::{Asset, Json, Page, Redirect, Text};
     let route = Route::new;
     vec![
+        route(Method::GET, "/", Page, Public, get(web::index)),
+        route(
+            Method::GET,
+            "/assets/{file}",
+            Asset,
+            Public,
+            get(web::asset),
+        ),
+        route(
+            Method::GET,
+            "/manifest.webmanifest",
+            Asset,
+            Public,
+            get(web::manifest),
+        ),
+        route(Method::GET, "/icon.svg", Asset, Public, get(web::icon)),
         route(Method::GET, "/healthz", Json, Public, get(public::healthz)),
         route(Method::GET, "/readyz", Json, Public, get(public::readyz)),
         route(Method::GET, "/api/v1/feed", Json, Public, get(public::feed)),

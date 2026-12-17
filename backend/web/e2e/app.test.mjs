@@ -1,0 +1,347 @@
+// 界面的端到端测试：真实浏览器 + 演示后台 + 本机模拟源站，全程不接触任何真实站点。
+//
+// 除了界面行为，这里再从浏览器一侧确认一遍“不中转”：页面向后台发的所有请求里，
+// 没有一个回的是视频、音频或图片；视频和图片的字节都是浏览器直接向（模拟）源站取的。
+//
+// 运行前：cargo build --features demo（在 backend/ 下），npm run build（在 backend/web 下），
+// 环境变量 PARK_BACKEND_TEST_DATABASE_URL 指向一个 PostgreSQL。
+// 缺少条件时跳过；PARK_BACKEND_REQUIRE_E2E=1 时改为失败。
+
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+
+import { missing, startStack } from "./harness.mjs";
+
+const require = createRequire(import.meta.url);
+const reason = missing();
+if (reason && process.env.PARK_BACKEND_REQUIRE_E2E === "1") throw new Error(reason);
+const skip = reason ? { skip: reason } : {};
+
+let stack;
+let browser;
+/** 页面向后台发出的每个请求的回答。 */
+const fromBackend = [];
+const problems = [];
+
+before(async () => {
+  if (reason) return;
+  stack = await startStack();
+  browser = await require("playwright").chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  await stack?.stop();
+});
+
+const DESKTOP = { viewport: { width: 1280, height: 800 } };
+const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+
+/** 开一个全新的浏览器环境（空的本机存储）。`settings` 预先写进设置；默认跳过年龄确认和首次选择。 */
+async function visit(options = DESKTOP, settings = { adult: true, onboarded: true }) {
+  const context = await browser.newContext(options);
+  if (settings) {
+    await context.addInitScript((value) => {
+      if (!localStorage.getItem("park.settings.v1")) localStorage.setItem("park.settings.v1", JSON.stringify(value));
+    }, settings);
+  }
+  const page = await context.newPage();
+  page.on("console", (message) => {
+    if (message.type() === "error") problems.push(message.text());
+  });
+  page.on("pageerror", (error) => problems.push(`脚本错误：${error.message}`));
+  page.on("response", (response) => {
+    if (response.url().startsWith(stack.url)) {
+      fromBackend.push({
+        path: new URL(response.url()).pathname,
+        status: response.status(),
+        type: response.headers()["content-type"] ?? "",
+      });
+    }
+  });
+  await page.goto(`${stack.url}/`);
+  return { page, context };
+}
+
+/** 用后台的搜索接口找一条作品的编号。 */
+async function idOf(page, title) {
+  const id = await page.evaluate(async (query) => {
+    const reply = await fetch(`/api/v1/search?q=${encodeURIComponent(query)}&client=desktop&limit=5`);
+    return (await reply.json()).items.find((item) => item.title.includes(query))?.id ?? null;
+  }, title);
+  assert.ok(id, `目录里应该有“${title}”`);
+  return id;
+}
+
+const openItem = (page, id) => page.evaluate((value) => void (location.hash = `#/item/${value}`), id);
+const fromBrowser = (path) => stack.origin.log.filter((entry) => entry.browser && entry.path.startsWith(path));
+
+test("首次进入：确认年龄、挑兴趣，然后看到带类型标记的格子", skip, async () => {
+  const { page, context } = await visit(DESKTOP, null);
+  await page.getByRole("heading", { name: "仅限成年人" }).waitFor();
+  assert.equal(await page.locator(".tile").count(), 0, "确认年龄之前不显示任何内容");
+  await page.getByRole("button", { name: "我已年满 18 岁" }).click();
+  await page.getByRole("heading", { name: "挑几个感兴趣的" }).waitFor();
+  await page.getByRole("button", { name: "人妻", exact: true }).click();
+  await page.getByRole("button", { name: "选好了（1）" }).click();
+  await page.locator(".tile").first().waitFor();
+  const kinds = await page.locator(".tile .badge-kind").allTextContents();
+  assert.ok(kinds.length >= 10);
+  assert.ok(kinds.every((text) => /^(视频|图集|音声|小说)/.test(text)), "每个格子都标了类型");
+  assert.ok(kinds.some((text) => text.startsWith("视频")) && kinds.some((text) => text.startsWith("图集")), "视频和图集混在一起");
+  // 刷新后不再问。
+  await page.reload();
+  await page.locator(".tile").first().waitFor();
+  await context.close();
+});
+
+test("选了分类就只推荐这个分类", skip, async () => {
+  const { page, context } = await visit();
+  await page.locator(".tile").first().waitFor();
+  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "短视频" }).click();
+  await page.waitForFunction(() => {
+    const labels = [...document.querySelectorAll(".tile-category")].map((node) => node.textContent);
+    return labels.length > 0 && labels.every((label) => label === "短视频");
+  });
+  await context.close();
+});
+
+test("能直接播的：浏览器跟着跳转直接向源站取，后台不经手", skip, async () => {
+  const { page, context } = await visit();
+  const id = await idOf(page, "T-03");
+  stack.origin.log.length = 0;
+  await openItem(page, id);
+  const video = page.locator(".detail video.stage-video");
+  await video.waitFor();
+  await page.waitForFunction(() => (document.querySelector(".detail video")?.currentTime ?? 0) > 0.3);
+  assert.match(await video.evaluate((element) => element.currentSrc), /\/media\/play\/\d+/, "播放元素指向后台的跳转入口");
+  const fetched = fromBrowser("/open/video.webm");
+  assert.ok(fetched.some((entry) => entry.bytes > 0), "视频字节是浏览器直接向源站取的");
+  assert.ok(fetched.every((entry) => entry.referer === null), "取视频时不带来路");
+  const entry = fromBackend.filter((reply) => reply.path.startsWith("/media/play/"));
+  assert.ok(entry.length > 0 && entry.every((reply) => reply.status === 302), "后台对播放入口只回跳转");
+  // 标题、标签、分集都在。
+  await page.getByRole("heading", { level: 1, name: /T-03/ }).waitFor();
+  assert.ok((await page.locator(".detail .chip.is-tag").count()) >= 1);
+  // 返回后回到列表。
+  await page.getByRole("button", { name: "返回" }).click();
+  await page.locator(".detail").waitFor({ state: "detached" });
+  await context.close();
+});
+
+test("分集：换一集会重新取这一集的地址", skip, async () => {
+  const { page, context } = await visit();
+  await openItem(page, await idOf(page, "T-01"));
+  const episodes = page.getByRole("navigation", { name: "分集" });
+  await episodes.getByRole("button", { name: "下集" }).click();
+  await page.waitForFunction(() => document.querySelector("[aria-label='分集'] [aria-pressed='true']")?.textContent === "下集");
+  await page.waitForFunction(() => (document.querySelector(".detail video")?.currentTime ?? 0) > 0.2);
+  await context.close();
+});
+
+test("不能直接播的：嵌入源站自己的播放器", skip, async () => {
+  const { page, context } = await visit();
+  await openItem(page, await idOf(page, "J-02"));
+  const frame = page.locator(".detail iframe.stage-frame");
+  await frame.waitFor();
+  const source = await frame.getAttribute("src");
+  assert.ok(source.startsWith(`${stack.origin.url}/embed/`), "嵌的是源站的页面");
+  const sandbox = await frame.getAttribute("sandbox");
+  assert.ok(!sandbox.includes("allow-top-navigation") && !sandbox.includes("allow-popups"), "嵌入页不能把本页带走，也不能弹窗");
+  assert.equal(await page.locator(".detail video").count(), 0, "这种情况下我们自己不放视频");
+  await context.close();
+});
+
+test("嵌入也不行的：只给去源站的链接", skip, async () => {
+  const { page, context } = await visit();
+  await openItem(page, await idOf(page, "A-02"));
+  const link = page.locator(".stage").getByRole("link", { name: "去源站看" });
+  await link.waitFor();
+  assert.ok((await link.getAttribute("href")).startsWith(`${stack.origin.url}/watch/`));
+  assert.equal(await link.getAttribute("target"), "_blank");
+  assert.equal(await link.getAttribute("rel"), "noopener noreferrer");
+  assert.equal(await page.locator(".detail video, .detail iframe").count(), 0);
+  await context.close();
+});
+
+test("漫画：图片由浏览器直接向源站取，不带来路", skip, async () => {
+  const { page, context } = await visit();
+  const id = await idOf(page, "C-01");
+  stack.origin.log.length = 0;
+  await openItem(page, id);
+  await page.locator(".reader img.reader-page").first().waitFor();
+  assert.equal(await page.locator(".reader img.reader-page").count(), 8);
+  await page.waitForFunction(() => document.querySelector(".reader img")?.naturalWidth > 0);
+  const sources = await page.locator(".reader img").evaluateAll((images) => images.map((image) => image.src));
+  assert.ok(sources.every((source) => source.startsWith(`${stack.origin.url}/art/`)), "图片地址都是源站的");
+  const fetched = fromBrowser("/art/400x");
+  assert.ok(fetched.length >= 1 && fetched.every((entry) => entry.referer === null), "取图时不带来路");
+  await page.getByRole("navigation", { name: "分集" }).getByRole("button", { name: "第二话" }).click();
+  await page.locator(".reader img.reader-page").first().waitFor();
+  await context.close();
+});
+
+test("搜索：按标签找，点标签也能搜", skip, async () => {
+  const { page, context } = await visit();
+  await page.getByRole("link", { name: "搜索" }).click();
+  await page.getByRole("searchbox", { name: "搜索" }).fill("眼镜");
+  await page.keyboard.press("Enter");
+  await page.locator(".view:not(.is-hidden) .tile").first().waitFor();
+  const tags = await page.locator(".view:not(.is-hidden) .tile-tag").allTextContents();
+  assert.ok(tags.length > 0 && tags.every((text) => text.includes("眼镜")));
+  await page.getByRole("button", { name: "清空" }).click();
+  await page.locator(".view:not(.is-hidden)").getByRole("link", { name: "制服" }).click();
+  await page.waitForFunction(() => location.hash.includes(encodeURIComponent("制服")));
+  await page.locator(".view:not(.is-hidden) .tile").first().waitFor();
+  await page.getByRole("searchbox", { name: "搜索" }).fill("绝对搜不到的词");
+  await page.keyboard.press("Enter");
+  await page.getByText("没有找到“绝对搜不到的词”").waitFor();
+  await context.close();
+});
+
+test("收藏和历史只存在本机，刷新后还在", skip, async () => {
+  const { page, context } = await visit();
+  await page.locator(".tile").first().waitFor();
+  const title = await page.locator(".tile .tile-title").first().textContent();
+  await page.locator(".tile .tile-menu").first().click();
+  await page.getByRole("menuitem", { name: "收藏" }).click();
+  await page.locator(".tile .badge-fav").first().waitFor();
+  await openItem(page, await idOf(page, "T-07"));
+  await page.locator(".detail video").waitFor();
+  await page.getByRole("button", { name: "返回" }).click();
+  await page.locator(".detail").waitFor({ state: "detached" });
+  await page.reload();
+  await page.getByRole("link", { name: "收藏" }).click();
+  const library = page.locator(".view:not(.is-hidden)");
+  await library.getByRole("group", { name: "收藏和历史" }).waitFor();
+  await library.locator(".tile").first().waitFor();
+  assert.deepEqual(await library.locator(".tile-title").allTextContents(), [title]);
+  await library.getByRole("button", { name: "历史" }).click();
+  await library.getByText(/T-07/).waitFor();
+  await library.getByRole("button", { name: "清空历史" }).click();
+  await library.getByText("还没有看过的内容").waitFor();
+  await context.close();
+});
+
+test("不感兴趣：这条从列表里拿掉，之后也不再给", skip, async () => {
+  const { page, context } = await visit();
+  await page.locator(".tile").first().waitFor();
+  const title = await page.locator(".tile .tile-title").first().textContent();
+  await page.locator(".tile .tile-menu").first().click();
+  await page.getByRole("menuitem", { name: "不感兴趣" }).click();
+  await page.waitForFunction((gone) => ![...document.querySelectorAll(".tile-title")].some((node) => node.textContent === gone), title);
+  await page.getByRole("button", { name: "换一批" }).click();
+  await page.locator(".tile").first().waitFor();
+  await page.waitForTimeout(500);
+  const again = await page.locator(".tile .tile-title").allTextContents();
+  assert.ok(again.length > 0 && !again.includes(title));
+  await context.close();
+});
+
+test("沉浸模式：一次只放一条，上下切换", skip, async () => {
+  const { page, context } = await visit(PHONE);
+  await page.locator(".tile").first().waitFor();
+  await page.getByRole("button", { name: "沉浸" }).click();
+  await page.locator(".slide video").waitFor();
+  await page.waitForFunction(() => (document.querySelector(".slide video")?.currentTime ?? 0) > 0.2);
+  assert.equal(await page.locator(".slide video").evaluate((video) => video.muted), true, "默认静音，才能自动播放");
+  const first = await page.locator(".slide:has(video) h2").textContent();
+  await page.locator(".swipe").evaluate((element) => element.scrollBy(0, element.clientHeight));
+  await page.waitForFunction((before) => {
+    const now = document.querySelector(".slide:has(video) h2")?.textContent;
+    return now && now !== before;
+  }, first);
+  assert.equal(await page.locator(".slide video").count(), 1, "只有当前这条有播放元素");
+  // 沉浸模式里全是能直接播的视频。
+  assert.equal(await page.locator(".slide .badge-way").count(), 0);
+  await context.close();
+});
+
+test("悬停预览：鼠标停在能直接播的视频上才播，移开就停", skip, async () => {
+  const { page, context } = await visit();
+  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "成人视频" }).click();
+  await page.waitForFunction(() => document.querySelector(".tile-category")?.textContent === "成人视频");
+  assert.equal(await page.locator(".tile video").count(), 0, "不悬停时格子里没有播放元素");
+  await page.locator(".tile .tile-cover").first().hover();
+  await page.locator(".tile video.tile-preview.is-playing").waitFor();
+  assert.equal(await page.locator(".tile video").evaluate((video) => video.muted), true);
+  await page.mouse.move(2, 400);
+  await page.locator(".tile video").waitFor({ state: "detached" });
+  await context.close();
+});
+
+test("手机上没有悬停预览", skip, async () => {
+  const { page, context } = await visit(PHONE);
+  await page.locator(".tile").first().waitFor();
+  await page.locator(".tile .tile-cover").first().dispatchEvent("mouseenter");
+  await page.waitForTimeout(900);
+  assert.equal(await page.locator(".tile video").count(), 0);
+  // 底部导航在，页面不横向溢出。
+  assert.ok(await page.getByRole("navigation", { name: "主导航" }).isVisible());
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await context.close();
+});
+
+test("设置：只看能在这里看的、排除分类、推荐强度、主题", skip, async () => {
+  const { page, context } = await visit();
+  await page.locator(".tile").first().waitFor();
+  await page.getByRole("link", { name: "设置" }).click();
+  const settings = page.locator(".view:not(.is-hidden)");
+  await settings.getByRole("switch", { name: /只看能在这里看的/ }).check();
+  await settings.getByRole("group", { name: "推荐强度" }).getByRole("button", { name: "大胆" }).click();
+  await settings.getByRole("button", { name: "同人" }).click();
+  await settings.getByRole("group", { name: "主题" }).getByRole("button", { name: "深色" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  const request = page.waitForRequest((candidate) => candidate.url().endsWith("/api/v1/recommend"));
+  await page.getByRole("link", { name: "首页", exact: true }).click();
+  const body = (await request).postDataJSON();
+  assert.equal(body.watchable, true);
+  assert.equal(body.profile.strength, "bold");
+  assert.deepEqual(body.exclude_categories, ["doujin"]);
+  await page.locator(".tile").first().waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator(".view:not(.is-hidden) .badge-way").count(), 0, "不再有“去源站看”的格子");
+  const categories = await page.locator(".view:not(.is-hidden) .tile-category").allTextContents();
+  assert.ok(categories.length > 0 && !categories.includes("同人"));
+  await context.close();
+});
+
+test("画像只在本机：看过的会改变随请求带上的画像，无痕时不记", skip, async () => {
+  const { page, context } = await visit();
+  await page.locator(".tile").first().waitFor();
+  await openItem(page, await idOf(page, "S-02"));
+  await page.locator(".detail video").waitFor();
+  await page.getByRole("button", { name: "返回" }).click();
+  const request = page.waitForRequest((candidate) => candidate.url().endsWith("/api/v1/recommend"));
+  await page.getByRole("button", { name: "换一批" }).click();
+  const profile = (await request).postDataJSON().profile;
+  assert.ok(profile.categories.shortvideo.a >= 1, "打开过的分类记了一次喜欢");
+  // 无痕：再打开别的，画像不变，也不上报。
+  await page.getByRole("link", { name: "设置" }).click();
+  await page.locator(".view:not(.is-hidden)").getByRole("switch", { name: /无痕浏览/ }).check();
+  const events = [];
+  page.on("request", (candidate) => {
+    if (candidate.url().endsWith("/api/v1/events")) events.push(candidate.url());
+  });
+  await openItem(page, await idOf(page, "T-11"));
+  await page.locator(".detail video").waitFor();
+  await page.waitForTimeout(300);
+  const stored = await page.evaluate(() => JSON.stringify(Object.entries(localStorage).filter(([key]) => key.includes("profile"))));
+  assert.ok(!stored.includes('"adult":{"a":1') && events.length === 0, "无痕时不记也不上报");
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("park.history.v1") ?? "[]").length), 1);
+  await context.close();
+});
+
+test("页面发给后台的请求里，没有一个回的是视频、音频或图片", skip, () => {
+  assert.ok(fromBackend.length > 50, "前面的测试应该已经产生了足够多的请求");
+  const media = fromBackend.filter((reply) => /^(video|audio)\//.test(reply.type) || (/^image\//.test(reply.type) && reply.type !== "image/svg+xml"));
+  assert.deepEqual(media, []);
+  const allowed = /^(text\/html|text\/css|text\/javascript|application\/json|application\/manifest\+json|image\/svg\+xml)/;
+  const odd = fromBackend.filter((reply) => reply.status === 200 && !allowed.test(reply.type));
+  assert.deepEqual(odd, []);
+});
+
+test("全程没有脚本错误，也没有触犯页面的安全策略", skip, () => {
+  assert.deepEqual(problems, []);
+});

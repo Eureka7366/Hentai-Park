@@ -1,6 +1,6 @@
 //! 演示与端到端测试用的后台：数据来自一份固定的 JSON，不装载真实插件，不访问任何源站。
 //!
-//! 用法：`park-backend-demo --fixture <文件> [--listen 127.0.0.1:0]`
+//! 用法：`park-backend-demo --fixture <文件> [--listen 127.0.0.1:0] [--web <前端构建目录>]`
 //!
 //! 数据库用 `PARK_BACKEND_DATABASE_URL`；没有设置时用 `PARK_BACKEND_TEST_DATABASE_URL`
 //! 指向的服务建一个临时库，退出时删除。启动后在标准输出打印一行 `listening http://地址`。
@@ -89,6 +89,11 @@ async fn run() -> Result<(), String> {
         Some(&admin_token),
         Settings::default(),
     );
+    if let Some(dir) = argument("--web") {
+        let app = park_backend::web::WebApp::load(std::path::Path::new(&dir))
+            .map_err(|error| format!("读取前端页面失败：{error}"))?;
+        state.set_web(app);
+    }
     jobs::sync_sources(&state)
         .await
         .map_err(|error| format!("同步数据失败：{error}"))?;

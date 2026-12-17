@@ -19,6 +19,7 @@ use http::{header, Method, StatusCode};
 use park_backend::{
     egress::EgressClass,
     http::{build_router, build_router_with, route_table, Access, Route},
+    web::WebApp,
 };
 
 const KIB: usize = 1024;
@@ -26,6 +27,16 @@ const MIB: usize = 1024 * KIB;
 
 /// 后台对外的全部路由。任何增删都要改这张表。
 const ROUTES: &[(&str, &str, EgressClass, Access)] = &[
+    // 前端页面和它的脚本、样式、图标：启动时读进内存的固定文件。
+    ("GET", "/", EgressClass::Page, Access::Public),
+    ("GET", "/assets/{file}", EgressClass::Asset, Access::Public),
+    (
+        "GET",
+        "/manifest.webmanifest",
+        EgressClass::Asset,
+        Access::Public,
+    ),
+    ("GET", "/icon.svg", EgressClass::Asset, Access::Public),
     ("GET", "/healthz", EgressClass::Json, Access::Public),
     ("GET", "/readyz", EgressClass::Json, Access::Public),
     ("GET", "/api/v1/feed", EgressClass::Json, Access::Public),
@@ -757,6 +768,128 @@ async fn probe_page_is_static_and_locked_down() {
 }
 
 /// 读出 `src/` 下全部源码。
+/// 前端页面：只发启动时读进内存的页面、脚本和样式；放在页面目录里的图片、视频一概不发。
+#[tokio::test]
+async fn web_app_serves_only_page_script_and_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(
+        dir.path().join("index.html"),
+        "<!doctype html><title>Park</title><script type=\"module\" src=\"/assets/app-1a2b.js\"></script>",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("icon.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("manifest.webmanifest"),
+        "{\"name\":\"Park\"}",
+    )
+    .unwrap();
+    std::fs::write(assets.join("app-1a2b.js"), "console.log(1)").unwrap();
+    std::fs::write(assets.join("app-1a2b.css"), "body{margin:0}").unwrap();
+    // 混进页面目录的媒体文件：不装载，也就发不出去。
+    std::fs::write(assets.join("clip.mp4"), mp4(4096)).unwrap();
+    std::fs::write(assets.join("cover.png"), b"\x89PNG\r\n\x1a\n0000").unwrap();
+
+    let state = offline_state(None);
+    // 没有配置页面目录时，这几条路径都是 404。
+    let bare = build_router(state.clone());
+    assert_eq!(
+        send(&bare, Method::GET, "/", &[], None).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    let state = offline_state(None);
+    state.set_web(WebApp::load(dir.path()).unwrap());
+    let router = build_router(state);
+
+    let page = send(&router, Method::GET, "/", &[], None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(
+        page.header(header::CONTENT_TYPE),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(page.header(header::REFERRER_POLICY), Some("no-referrer"));
+    assert_eq!(page.header(header::X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
+    let policy = page.header(header::CONTENT_SECURITY_POLICY).unwrap();
+    for part in [
+        "default-src 'none'",
+        "script-src 'self';",
+        "style-src 'self';",
+        "frame-ancestors 'none'",
+    ] {
+        assert!(policy.contains(part), "{policy}");
+    }
+    assert!(
+        !policy.contains("unsafe-inline") && !policy.contains("unsafe-eval"),
+        "{policy}"
+    );
+    // 页面内容没变时只回 304。
+    let etag = page.header(header::ETAG).unwrap().to_owned();
+    let again = send(
+        &router,
+        Method::GET,
+        "/",
+        &[(header::IF_NONE_MATCH, &etag)],
+        None,
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+    assert!(again.body.is_empty());
+
+    let script = send(&router, Method::GET, "/assets/app-1a2b.js", &[], None).await;
+    assert_eq!(script.status, StatusCode::OK);
+    assert_eq!(
+        script.header(header::CONTENT_TYPE),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert!(script
+        .header(header::CACHE_CONTROL)
+        .unwrap()
+        .contains("immutable"));
+    let style = send(&router, Method::GET, "/assets/app-1a2b.css", &[], None).await;
+    assert_eq!(
+        style.header(header::CONTENT_TYPE),
+        Some("text/css; charset=utf-8")
+    );
+    assert_eq!(
+        send(&router, Method::GET, "/icon.svg", &[], None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&router, Method::GET, "/manifest.webmanifest", &[], None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    for path in [
+        "/assets/clip.mp4",
+        "/assets/cover.png",
+        "/assets/..%2Findex.html",
+        "/assets/missing.js",
+    ] {
+        let reply = send(&router, Method::GET, path, &[], None).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    // 分段请求不被理会：整份返回，不回 206。
+    let ranged = send(
+        &router,
+        Method::GET,
+        "/assets/app-1a2b.js",
+        &[(header::RANGE, "bytes=0-3")],
+        None,
+    )
+    .await;
+    assert_ne!(ranged.status, StatusCode::PARTIAL_CONTENT);
+}
+
 fn sources() -> Vec<(String, String)> {
     fn walk(directory: &Path, out: &mut Vec<(String, String)>) {
         for entry in std::fs::read_dir(directory).unwrap() {

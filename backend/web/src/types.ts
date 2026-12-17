@@ -1,0 +1,68 @@
+// 后台接口返回的数据形状。字段含义见 backend/docs/API.md。
+
+export type Kind = "video" | "voice" | "comic" | "novel";
+export type Way = "direct" | "embed" | "external";
+export type Why = "interest" | "hot" | "explore" | "probe";
+export type ClientClass = "ios" | "android" | "desktop";
+export type Strength = "conservative" | "standard" | "bold";
+
+export interface Tile {
+  id: number;
+  kind: Kind;
+  category: string;
+  source: string;
+  title: string;
+  subtitle: string;
+  cover: { url: string; aspect: number | null };
+  duration_seconds: number | null;
+  language: string;
+  tags: string[];
+  authors: string[];
+  orientation: "" | "portrait" | "landscape" | "square";
+  region: string;
+  skin: string;
+  hot_rank: number | null;
+  way: Way;
+  play?: { url: string; report_url: string };
+  why?: Why;
+}
+
+export interface Explain {
+  maturity: number;
+  main: string | null;
+  marginal: string[];
+  interest: number;
+  hot: number;
+  explore: number;
+  probe: number;
+}
+
+export interface RecommendPage {
+  client: ClientClass;
+  items: Tile[];
+  explain: Explain;
+}
+
+export type Watch =
+  | { way: "direct"; play_url: string; report_url: string; format: "file" | "hls" | null; qualities: number[] }
+  | { way: "direct"; pages_url: string }
+  | { way: "direct"; error: string }
+  | { way: "embed"; url: string }
+  | { way: "external"; url: string | null };
+
+export interface Opened extends Tile {
+  description: string;
+  episodes: { id: string; title: string }[];
+  source_url: string | null;
+  watch: Watch;
+}
+
+export interface PageList {
+  chapter: string;
+  pages: { url: string; width?: number; height?: number }[];
+}
+
+export interface Catalog {
+  categories: { key: string; count: number }[];
+  tags: { tag: string; count: number }[];
+}

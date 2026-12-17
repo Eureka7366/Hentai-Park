@@ -20,6 +20,7 @@ use crate::{
     host::{HostError, SourceHost},
     tags::TagBook,
     urlpolicy::MediaUrlPolicy,
+    web::WebApp,
 };
 
 /// 可调的运行参数。出口检查的上限不在这里，它们是代码常量。
@@ -64,6 +65,7 @@ pub struct Inner {
     host_permits: Semaphore,
     pub(crate) play_flights: Flights<(i64, String)>,
     pub(crate) open_flights: Flights<(i64, String)>,
+    web: std::sync::OnceLock<WebApp>,
     /// 分类和常见标签的目录，按浏览器类别各存一份。
     pub(crate) catalog_cache: Mutex<HashMap<&'static str, (std::time::Instant, serde_json::Value)>>,
 }
@@ -120,6 +122,7 @@ impl AppState {
             settings,
             play_flights: Flights::default(),
             open_flights: Flights::default(),
+            web: std::sync::OnceLock::new(),
             catalog_cache: Mutex::default(),
         }))
     }
@@ -131,6 +134,15 @@ impl AppState {
         };
         let presented: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
         bool::from(expected.ct_eq(&presented))
+    }
+
+    /// 挂上前端页面。只在启动时调用一次；没挂的话后台只有接口。
+    pub fn set_web(&self, app: WebApp) {
+        let _ = self.web.set(app);
+    }
+
+    pub fn web(&self) -> Option<&WebApp> {
+        self.web.get()
     }
 
     pub fn admin_enabled(&self) -> bool {

@@ -1,0 +1,25 @@
+{
+  "name": "@hentai-park/feed-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "推荐流的 Web 前端：格子流、沉浸模式、播放与阅读",
+  "engines": {
+    "node": ">=22.2"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-timeout=300000 e2e/*.test.mjs"
+  },
+  "dependencies": {
+    "hls.js": "1.6.13",
+    "preact": "10.29.8"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

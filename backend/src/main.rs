@@ -21,6 +21,7 @@ use park_backend::{
     state::{AppState, Settings},
     tags::TagBook,
     urlpolicy::MediaUrlPolicy,
+    web::WebApp,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -170,6 +171,11 @@ async fn run() -> Result<(), String> {
         },
         tag_book,
     );
+    if let Some(dir) = &config.web_dir {
+        let app = WebApp::load(dir).map_err(|error| format!("读取前端页面失败：{error}"))?;
+        tracing::info!(files = app.len(), dir = %dir.display(), "前端页面已读入");
+        state.set_web(app);
+    }
     jobs::sync_sources(&state)
         .await
         .map_err(|error| format!("同步插件包到数据库失败：{error}"))?;

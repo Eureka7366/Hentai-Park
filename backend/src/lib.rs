@@ -22,3 +22,4 @@ pub mod tags;
 #[cfg(feature = "demo")]
 pub mod testing;
 pub mod urlpolicy;
+pub mod web;

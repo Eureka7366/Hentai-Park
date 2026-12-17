@@ -24,6 +24,8 @@ pub struct Config {
     pub polyfills: PathBuf,
     /// 标签词包目录（仓库的 `assets/tag_translations`）。目录不存在时只用内置的别名表。
     pub tag_packs_dir: PathBuf,
+    /// 前端构建产物的目录（`web/dist`）。不设置时后台只有接口，没有页面。
+    pub web_dir: Option<PathBuf>,
     pub admin_token: Option<String>,
     /// 插件访问源站用的上游代理。只影响后台取列表和地址，不影响用户的浏览器。
     pub proxy: Option<Url>,
@@ -134,6 +136,7 @@ impl Config {
             sources_dir,
             polyfills,
             tag_packs_dir,
+            web_dir: get("PARK_BACKEND_WEB_DIR").map(PathBuf::from),
             admin_token,
             proxy,
             adult_confirmed: flag("PARK_BACKEND_ADULT_CONFIRMED")?,
