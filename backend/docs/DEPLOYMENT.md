@@ -28,7 +28,9 @@ docker compose -f backend/deploy/compose.yaml up -d --build
 docker compose -f backend/deploy/compose.yaml ps
 ```
 
-镜像分三步构建：生成插件运行时的垫片文件、编译后台、组装运行镜像。运行镜像里只有后台程序、插件包和垫片文件，以非特权用户运行，不含演示用的固定数据源。第一次构建要编译全部依赖，需要一些时间。
+镜像分四步构建：生成插件运行时的垫片文件、构建前端页面、编译后台、组装运行镜像。运行镜像里只有后台程序、前端页面、插件包、标签词包和垫片文件，以非特权用户运行，不含演示用的固定数据源。
+
+前端的“关于”里有一条源代码链接（AGPL 要求向使用者提供源代码）。部署的是改过的版本时，构建时用 `--build-arg SOURCE_URL=你的仓库地址` 指到你公开的那份。第一次构建要编译全部依赖，需要一些时间。
 
 编排里有两个服务：`backend` 和 `db`（PostgreSQL 16）。后台的端口默认只绑定在本机的 `127.0.0.1:8787`，由本机的反向代理转进来。数据库不对外暴露端口。
 
@@ -46,6 +48,8 @@ docker compose -f backend/deploy/compose.yaml ps
 | `PARK_BACKEND_LISTEN` | `127.0.0.1:8787`，镜像里是 `0.0.0.0:8787` | 监听的地址和端口 |
 | `PARK_BACKEND_DATA_DIR` | `data`，镜像里是 `/data` | 插件运行时的数据目录 |
 | `PARK_BACKEND_SOURCES_DIR` | `../assets/sources`，镜像里是 `/opt/park/sources` | 插件包目录 |
+| `PARK_BACKEND_WEB_DIR` | 不设置，镜像里是 `/opt/park/web` | 前端页面的构建产物目录（`backend/web/dist`）。不设置时后台只有接口，没有界面 |
+| `PARK_BACKEND_TAG_PACKS_DIR` | `../assets/tag_translations`，镜像里是 `/opt/park/tag_translations` | 标签词包目录，用来把源站标签归一成中文。目录不存在时只用内置的别名表 |
 | `PARK_BACKEND_PROXY` | 不设置 | 后台访问源站用的上游代理，`http://` 或 `https://` 地址，只支持 CONNECT 代理 |
 | `PARK_BACKEND_ADULT_CONFIRMED` | `0` | 设为 `1` 表示运营方确认这是只给成年人用的内部服务。声明了“访问确认”的站点需要它才能取到列表 |
 | `PARK_BACKEND_CRAWL_INTERVAL_SECS` | `1800` | 两轮定时抓取的间隔秒数。`0` 为关闭，最短 300，最长 7 天 |
@@ -124,6 +128,8 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/admin/summary"
 ```sh
 curl -fsS "$BASE/api/v1/feed"
 ```
+
+打开 `$BASE/` 应当看到年龄确认页；确认之后首页是空的，提示暂时没有可以看的内容。准入第一个源之后这里才有东西。
 
 确认后台不发分段内容：下面这条应当返回 200（不是 206），并带有 `accept-ranges: none`。
 
@@ -272,7 +278,17 @@ node clients/web/scripts/build-polyfills.mjs backend/data/park_polyfills.js
 cargo build --manifest-path backend/Cargo.toml --release --locked --bin park-backend
 ```
 
-产物是 `backend/target/release/park-backend`。运行时它需要三样东西：垫片文件、插件包目录（仓库的 `assets/sources/`）和一个可写的数据目录，路径分别由 `PARK_BACKEND_POLYFILLS`、`PARK_BACKEND_SOURCES_DIR` 和 `PARK_BACKEND_DATA_DIR` 指定。一个 systemd 单元的例子：
+前端页面单独构建（Node.js 22.2 以上即可），产物在 `backend/web/dist`：
+
+```sh
+npm --prefix backend/web ci
+```
+
+```sh
+npm --prefix backend/web run build
+```
+
+后台的产物是 `backend/target/release/park-backend`。运行时它需要：垫片文件、插件包目录（仓库的 `assets/sources/`）和一个可写的数据目录，路径分别由 `PARK_BACKEND_POLYFILLS`、`PARK_BACKEND_SOURCES_DIR` 和 `PARK_BACKEND_DATA_DIR` 指定；要界面的话再用 `PARK_BACKEND_WEB_DIR` 指向前端的构建产物，用 `PARK_BACKEND_TAG_PACKS_DIR` 指向仓库的 `assets/tag_translations/`。一个 systemd 单元的例子：
 
 ```ini
 [Unit]

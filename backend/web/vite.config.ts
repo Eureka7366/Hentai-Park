@@ -11,6 +11,8 @@ export default defineConfig({
     // 页面的安全策略不允许内联脚本和内联样式。
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
+    // HLS 播放库单独成块，只在需要时加载；它本身就有五百多 KB。
+    chunkSizeWarningLimit: 600,
   },
   server: {
     proxy: { "/api": backend, "/media": backend },

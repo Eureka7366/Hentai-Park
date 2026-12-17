@@ -13,6 +13,16 @@ COPY clients/web ./clients/web
 RUN pnpm --dir clients/web --filter @hentai-park/source-runner... install --frozen-lockfile \
  && node clients/web/scripts/build-polyfills.mjs /out/park_polyfills.js
 
+# 前端页面：构建出固定的页面、脚本和样式。同样是纯静态产物。
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web
+WORKDIR /repo/backend/web
+COPY backend/web/package.json backend/web/package-lock.json ./
+RUN npm ci
+COPY backend/web ./
+# 部署改过的版本时，把这里换成你公开源代码的地址（AGPL 要求向使用者提供）。
+ARG SOURCE_URL=""
+RUN VITE_SOURCE_URL="$SOURCE_URL" npm run build
+
 FROM ${RUST_IMAGE} AS build
 WORKDIR /repo
 COPY pubspec.yaml ./
@@ -34,12 +44,16 @@ RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; th
  && chown park:park /data
 COPY --from=build /repo/backend/target/release/park-backend /usr/local/bin/park-backend
 COPY --from=build /repo/assets/sources /opt/park/sources
+COPY --from=build /repo/assets/tag_translations /opt/park/tag_translations
 COPY --from=polyfills /out/park_polyfills.js /opt/park/park_polyfills.js
+COPY --from=web /repo/backend/web/dist /opt/park/web
 COPY LICENSE /opt/park/LICENSE
 ENV PARK_BACKEND_LISTEN=0.0.0.0:8787 \
     PARK_BACKEND_DATA_DIR=/data \
     PARK_BACKEND_SOURCES_DIR=/opt/park/sources \
     PARK_BACKEND_POLYFILLS=/opt/park/park_polyfills.js \
+    PARK_BACKEND_TAG_PACKS_DIR=/opt/park/tag_translations \
+    PARK_BACKEND_WEB_DIR=/opt/park/web \
     PARK_BACKEND_LOG_FORMAT=json
 USER park
 VOLUME ["/data"]

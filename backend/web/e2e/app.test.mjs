@@ -13,7 +13,8 @@ import { after, before, test } from "node:test";
 
 import { missing, startStack } from "./harness.mjs";
 
-const require = createRequire(import.meta.url);
+// 自动化浏览器用 probe 目录里装的那一份。
+const require = createRequire(new URL("../../probe/", import.meta.url));
 const reason = missing();
 if (reason && process.env.PARK_BACKEND_REQUIRE_E2E === "1") throw new Error(reason);
 const skip = reason ? { skip: reason } : {};

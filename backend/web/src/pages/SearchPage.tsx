@@ -83,7 +83,7 @@ export function SearchPage({ route, active }: { route: Route; active: boolean })
           name="q"
           value={text}
           maxLength={64}
-          placeholder="搜标题、标签、作者"
+          placeholder="搜标题或标签"
           aria-label="搜索"
           autocomplete="off"
           enterkeyhint="search"

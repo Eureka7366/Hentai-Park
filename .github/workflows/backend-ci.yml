@@ -116,6 +116,15 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           npm test
+      - name: Front-end build and UI end-to-end tests (uses the browser installed above)
+        working-directory: backend/web
+        env:
+          PARK_BACKEND_DEMO_BIN: ${{ github.workspace }}/backend/target/debug/park-backend-demo
+        run: |
+          npm ci
+          npm audit --audit-level=high
+          npm run build
+          npm test
 
   image:
     runs-on: ubuntu-24.04
@@ -147,6 +156,7 @@ jobs:
         run: |
           docker compose up -d --no-build --wait --wait-timeout 240
           curl -fsS http://127.0.0.1:8787/readyz
+          curl -fsS http://127.0.0.1:8787/ | grep -q 'id="app"'
           curl -fsS 'http://127.0.0.1:8787/api/v1/feed?client=ios'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/v1/admin/summary)" = 401
           curl -fsS -H "Authorization: Bearer $PARK_BACKEND_ADMIN_TOKEN" http://127.0.0.1:8787/api/v1/admin/egress

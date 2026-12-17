@@ -1,6 +1,6 @@
 # 接口
 
-[约定](#约定) · [路由总表](#路由总表) · [公开接口](#公开接口) · [播放入口](#播放入口) · [直连检查](#直连检查) · [管理接口](#管理接口) · [错误码](#错误码)
+[约定](#约定) · [路由总表](#路由总表) · [公开接口](#公开接口) · [推荐与目录](#推荐与目录) · [打开作品](#打开作品) · [前端页面](#前端页面) · [播放入口](#播放入口) · [直连检查](#直连检查) · [管理接口](#管理接口) · [错误码](#错误码)
 
 后台的全部接口。路由的唯一来源是 `src/http/mod.rs` 的 `route_table()`；新增或修改接口时，这份文档和 `tests/no_relay.rs` 里的路由清单一起改。示例里的站点和数据都是演示数据。
 
@@ -20,7 +20,7 @@
 
 | 方式 | 怎么带 | 用在哪里 |
 | --- | --- | --- |
-| 公开 | 不需要任何凭据 | 推荐流、作品、播放入口、检查页本身 |
+| 公开 | 不需要任何凭据 | 前端页面、推荐、搜索、作品、播放入口、检查页本身 |
 | 检查口令 | 查询参数 `token`，发起检查时给出，24 小时内有效 | 一次直连检查的样本和结果 |
 | 管理口令 | 请求头 `Authorization: Bearer <口令>` | 管理接口和监控指标 |
 
@@ -28,7 +28,7 @@
 
 **浏览器类别。** 同一个源在不同浏览器上的看法可能不同，所以面向用户的接口都要知道请求来自哪一类浏览器：查询参数 `client`，取值 `ios`、`android` 或 `desktop`。不带时按 User-Agent 推断。iPad 的“桌面版网站”模式会自称 Mac，前端应当明确带上 `client`。
 
-**响应头。** 每个响应都带 `Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff` 和 `Accept-Ranges: none`。除检查页和它的脚本样式是 `Cache-Control: no-cache` 外，其余都是 `no-store`。
+**响应头。** 每个响应都带 `Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff` 和 `Accept-Ranges: none`。检查页、前端页面和它们的脚本样式可以缓存（文件名带内容摘要的是长期缓存，其余是 `no-cache`），接口一律是 `no-store`。
 
 **不发分段内容。** 带 `Range` 的请求得到的是完整的响应（200），不会有 206。
 
@@ -38,10 +38,21 @@
 
 | 方法 | 路径 | 访问 | 出口类别 |
 | --- | --- | --- | --- |
+| GET | `/` | 公开 | `page` |
+| GET | `/assets/{file}` | 公开 | `asset` |
+| GET | `/manifest.webmanifest` | 公开 | `asset` |
+| GET | `/icon.svg` | 公开 | `asset` |
 | GET | `/healthz` | 公开 | `json` |
 | GET | `/readyz` | 公开 | `json` |
 | GET | `/api/v1/feed` | 公开 | `json` |
 | GET | `/api/v1/items/{id}` | 公开 | `json` |
+| GET | `/api/v1/items/{id}/open` | 公开 | `json` |
+| GET | `/api/v1/items/{id}/pages` | 公开 | `json` |
+| POST | `/api/v1/items/lookup` | 公开 | `json` |
+| POST | `/api/v1/recommend` | 公开 | `json` |
+| GET | `/api/v1/search` | 公开 | `json` |
+| GET | `/api/v1/catalog` | 公开 | `json` |
+| POST | `/api/v1/events` | 公开 | `json` |
 | GET | `/media/play/{id}` | 公开 | `redirect` |
 | POST | `/media/check/{id}` | 公开 | `json` |
 | GET | `/probe` | 公开 | `page` |
@@ -79,7 +90,7 @@
 
 ### `GET /api/v1/feed`
 
-推荐流的一页。第一期按收录时间倒序；个性化排序在第二期替换这里的顺序，接口形状不变。
+按收录时间倒序的一页，不做个性化。前端用的是 [`POST /api/v1/recommend`](#post-apiv1recommend)；这个接口留给排查和脚本。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -103,8 +114,13 @@
       "cover": {"url": "https://img.example.com/c/v1.jpg", "aspect": 1.78},
       "duration_seconds": 754,
       "language": "",
-      "tags": ["演示", "高清"],
+      "tags": ["巨乳", "高清"],
+      "source_tags": ["big tits", "HD"],
       "authors": ["演示作者"],
+      "orientation": "landscape",
+      "region": "",
+      "skin": "",
+      "hot_rank": 3,
       "way": "direct",
       "confidence": "verified",
       "play": {"url": "/media/play/1", "report_url": "/media/check/1"}
@@ -122,7 +138,11 @@
 | `cover.url` | 封面在源站的地址，浏览器直接加载。后台不代取封面 |
 | `cover.aspect` | 封面的宽高比（宽 ÷ 高），源站没给时是 `null` |
 | `duration_seconds` | 时长，没有时是 `null` |
-| `tags`、`authors` | 源站给出的标签和作者，原文 |
+| `tags` | 归一后的标签，推荐和搜索用的是它，见[推荐](RECOMMEND.md#标签从哪来) |
+| `source_tags`、`authors` | 源站给出的标签和作者，原文 |
+| `orientation` | 画面方向：`portrait`、`landscape`、`square`，不知道时是空串 |
+| `region`、`skin` | 地区（`jp`、`cn`、`kr`、`sea`、`western`、`latin`、`other`）和肤色（`fair`、`tan`、`dark`），判断不出时是空串 |
+| `hot_rank` | 在源站热门榜上的名次（从 1 起），不在榜上是 `null` |
 | `way` | 这类浏览器上怎么看：`direct` 直接播、`embed` 嵌入源站播放器、`external` 只展示封面并去源站看 |
 | `confidence` | 这个结论的可信度：`verified` 真机测过，`reachable` 只在自动化浏览器里测过，`none` 表示没有可以在站内看的办法（`external`） |
 | `play` | 只在 `way` 是 `direct` 的视频和音声上出现。`url` 是[播放入口](#播放入口)，`report_url` 用来上报播放失败 |
@@ -130,7 +150,7 @@
 
 一个作品出现在某一类浏览器的推荐流里，要同时满足：源已准入并在收录范围内；这类浏览器上封面测过能直连；正片测出了一种看法。没测过的浏览器类别什么也看不到。
 
-第一期的边界：小说会被收录进目录，但不出现在推荐流里；图集和漫画只有封面这一格，翻页接口在第二期；`external` 的作品暂时不带源站作品页的链接。
+小说会被收录进目录，但目前不出现在任何列表里：正文是文字，只能经后台发给浏览器，这件事还没有定。
 
 ### `GET /api/v1/items/{id}`
 
@@ -142,7 +162,135 @@
 {"embed": {"url": "https://www.example.net/embed/e1"}}
 ```
 
-`url` 由管理员为这个源填写的嵌入页模板生成；没有模板的源是 `null`（靠插件现取嵌入页属于第二期）。
+`url` 由管理员为这个源填写的嵌入页模板生成；没有模板的源是 `null`。要现取嵌入页和作品页链接，用 [`GET /api/v1/items/{id}/open`](#get-apiv1itemsidopen)。
+
+## 推荐与目录
+
+### `POST /api/v1/recommend`
+
+按画像排一屏。算法见[推荐](RECOMMEND.md)。服务器不保存请求里的画像。
+
+```json
+{
+  "client": "desktop",
+  "mode": "grid",
+  "category": null,
+  "limit": 30,
+  "seen": [12, 15],
+  "exclude_categories": ["novel"],
+  "watchable": false,
+  "profile": {
+    "strength": "standard",
+    "categories": {"adult": {"a": 6, "b": 3.2, "f": 0.4, "n": 41}},
+    "regions": {"jp": {"a": 4, "b": 1, "f": 0, "n": 18}},
+    "kinds": {"video": 1.5},
+    "tags": {"人妻": 2.4, "户外": -1},
+    "orientation": ""
+  }
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `client` | 浏览器类别，见[约定](#约定) |
+| `mode` | `grid`（默认）或 `swipe`。`swipe` 只给能直接播的视频 |
+| `category` | 只在这个分类里排；`null` 或不带是全部 |
+| `limit` | 条数，1 到 60 |
+| `seen` | 这次会话已经展示过的作品编号，最多 600 个，不会再给 |
+| `exclude_categories` | 用户关掉的分类 |
+| `watchable` | `true` 时不要“去源站看”的 |
+| `profile.strength` | 推荐强度：`conservative`、`standard`、`bold` |
+| `profile.categories`、`profile.regions` | 每个分类、地区的计数：`a` 喜欢，`b` 略过，`f` 近期看腻值，`n` 展示次数 |
+| `profile.kinds` | 各种形态的看腻值 |
+| `profile.tags` | 标签权重，最多 64 个，多了只留绝对值大的 |
+| `profile.orientation` | 偏好的画面方向：`portrait`、`landscape` 或空串 |
+
+画像里的数都会被收进合理范围，非数和过大的值不起作用；一个不带 `profile` 的请求按新用户处理。
+
+回应的 `items` 与推荐流的一格字段相同，另有 `why`：`interest`（按兴趣）、`hot`（热门）、`explore`（探索）、`probe`（试水）。`explain` 说明这一屏是怎么组成的：
+
+```json
+{
+  "client": "desktop",
+  "items": [{"id": 31, "why": "hot"}],
+  "explain": {"maturity": 0.3, "main": "adult", "marginal": ["anime"], "interest": 12, "hot": 14, "explore": 3, "probe": 1}
+}
+```
+
+没有下一页的概念：再要一屏时把已经拿到的编号放进 `seen`。`items` 为空表示没有新的可给了。
+
+### `GET /api/v1/search`
+
+找标题里包含这个词、或带这个标签的作品。参数：`q`（1 到 64 个字符）、`client`、`limit`（1 到 60，默认 30）、`offset`（0 到 600）。带这个标签的排在前面，其次按热门榜名次和站内打开次数。搜索词会先按别名表归一，所以搜源站的原文标签也能找到。
+
+```json
+{"client": "desktop", "items": [], "next_offset": null}
+```
+
+`next_offset` 是下一页的起点，没有更多时是 `null`。
+
+### `GET /api/v1/catalog`
+
+这类浏览器上现在有内容的分类，以及最常见的 60 个标签。参数只有 `client`。结果在进程里缓存一小段时间。
+
+```json
+{"client": "desktop", "categories": [{"key": "adult", "count": 420}], "tags": [{"tag": "人妻", "count": 57}]}
+```
+
+### `POST /api/v1/items/lookup`
+
+按编号取一批卡片，给收藏和历史用。请求 `{"client": "desktop", "ids": [3, 9]}`，最多 200 个编号。已经看不到的作品（下架、源被停用、这类浏览器看不了）不在结果里，调用方按自己的顺序排列。
+
+### `POST /api/v1/events`
+
+匿名地记一批打开和喜欢，只用来算站内热度。请求 `{"opens": [3], "likes": [9], "unlikes": []}`，每组最多 64 个编号。不带任何用户标识，也不记是谁发的；前端在无痕浏览时不调用它。
+
+## 打开作品
+
+### `GET /api/v1/items/{id}/open`
+
+打开一条作品：卡片上的字段，加上简介、分集、源站作品页的链接，以及这类浏览器上怎么看。参数：`client`，`episode`（分集编号，不带是第一集）。
+
+第一次打开时后台向源站取一次详情并存下，之后大家共用。
+
+```json
+{
+  "id": 1,
+  "title": "演示视频一",
+  "description": "一段简介",
+  "episodes": [{"id": "e1", "title": "上"}, {"id": "e2", "title": "下"}],
+  "source_url": "https://www.example.com/v/1",
+  "watch": {"way": "direct", "play_url": "/media/play/1?episode=e1", "report_url": "/media/check/1?episode=e1", "format": "hls", "qualities": [720, 480]}
+}
+```
+
+`watch` 有五种形状：
+
+| 形状 | 含义 |
+| --- | --- |
+| `{"way": "direct", "play_url", "report_url", "format", "qualities"}` | 视频或音声，能直接播。把 `play_url` 交给播放元素；`format` 是 `file`、`hls` 或 `null`（不知道） |
+| `{"way": "direct", "pages_url"}` | 图集或漫画，图片能直连。向 `pages_url` 取图片地址 |
+| `{"way": "direct", "error"}` | 本应能直接播，但这次没取到地址。`error` 是给人看的原因 |
+| `{"way": "embed", "url"}` | 嵌入源站自己的播放器。`url` 来自源的嵌入页模板，没有模板时向插件现取 |
+| `{"way": "external", "url"}` | 只能去源站看。`url` 是作品页，取不到时是 `null` |
+
+### `GET /api/v1/items/{id}/pages`
+
+漫画一话的图片地址。参数：`client`，`chapter`（不带是第一话）。只回地址，图片由浏览器直接向源站取，取的时候不带来路。
+
+```json
+{"chapter": "ch1", "pages": [{"url": "https://img.example.org/p/c1-001.jpg", "width": 1200, "height": 1700}]}
+```
+
+图片需要先在源站一侧还原（打乱过的切片）才能看的作品，回 409 `not_displayable`：还原要读到图片内容，那就得经过后台，所以不做。需要逐张换取地址的源，一话最多换 40 张。
+
+## 前端页面
+
+### `GET /`、`GET /assets/{file}`、`GET /manifest.webmanifest`、`GET /icon.svg`
+
+前端界面（`web/` 的构建产物）。只有配置了 `PARK_BACKEND_WEB_DIR` 才有，否则都是 404。文件在启动时读进内存：`index.html`、根目录下的图标和清单、`assets/` 下的脚本、样式和字体。目录里别的文件（图片、视频等）不会被装载，也就发不出去。
+
+首页带页面安全策略：脚本和样式只能来自本站，不允许内联；图片、视频、嵌入页放开到 `https:`，因为它们本来就是浏览器直接向源站取的。页面是固定的，不含任何用户数据。
 
 ## 播放入口
 

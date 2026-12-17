@@ -8,6 +8,7 @@
 !assets/sources/index.json
 !assets/sources/*.js
 !assets/runtime/park_runtime.js
+!assets/tag_translations/*/zh-Hans.json
 !clients/web/packages/domain-model/src/block-vocabulary.json
 !native/park-domain/Cargo.toml
 !native/park-domain/src/**
@@ -24,6 +25,13 @@
 !backend/migrations/*.sql
 !backend/policy/*.txt
 !backend/assets/probe/*
+!backend/web/package.json
+!backend/web/package-lock.json
+!backend/web/tsconfig.json
+!backend/web/vite.config.ts
+!backend/web/index.html
+!backend/web/public/*
+!backend/web/src/**
 !clients/web/.nvmrc
 !clients/web/package.json
 !clients/web/pnpm-lock.yaml
