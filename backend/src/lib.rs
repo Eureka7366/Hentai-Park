@@ -12,6 +12,7 @@ pub mod host;
 pub mod http;
 pub mod jobs;
 pub mod model;
+pub mod open;
 pub mod play;
 pub mod probe;
 pub mod recommend;

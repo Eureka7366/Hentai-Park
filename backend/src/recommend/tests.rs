@@ -14,7 +14,12 @@ fn catalog() -> Vec<Candidate> {
                 out.push(Candidate {
                     id,
                     category: category.to_owned(),
-                    kind: if category == "doujin" { "comic" } else { "video" }.to_owned(),
+                    kind: if category == "doujin" {
+                        "comic"
+                    } else {
+                        "video"
+                    }
+                    .to_owned(),
                     source: format!("{category}-{source}"),
                     tags: vec![
                         format!("t{}", n % 5),
@@ -46,11 +51,21 @@ fn counter(liked: f32, passed: f32, shown: f32) -> Counter {
 /// 一个老用户：爱看 jav，也看 adult，其余平平。
 fn veteran() -> Profile {
     let mut profile = Profile::default();
-    profile.categories.insert("jav".into(), counter(30.0, 4.0, 80.0));
-    profile.categories.insert("adult".into(), counter(12.0, 6.0, 60.0));
-    profile.categories.insert("anime".into(), counter(3.0, 5.0, 40.0));
-    profile.categories.insert("doujin".into(), counter(2.0, 4.0, 30.0));
-    profile.categories.insert("asmr".into(), counter(1.0, 3.0, 20.0));
+    profile
+        .categories
+        .insert("jav".into(), counter(30.0, 4.0, 80.0));
+    profile
+        .categories
+        .insert("adult".into(), counter(12.0, 6.0, 60.0));
+    profile
+        .categories
+        .insert("anime".into(), counter(3.0, 5.0, 40.0));
+    profile
+        .categories
+        .insert("doujin".into(), counter(2.0, 4.0, 30.0));
+    profile
+        .categories
+        .insert("asmr".into(), counter(1.0, 3.0, 20.0));
     profile.tags.insert("巨乳".into(), 3.0);
     profile
 }
@@ -88,10 +103,22 @@ fn run(profile: &Profile, catalog: &[Candidate], limit: usize, pages: u64) -> Ta
 fn a_page_is_full_unique_and_repeatable() {
     let catalog = catalog();
     let profile = veteran();
-    let page = |seed| recommend(&profile, &catalog, 30, false, &mut StdRng::seed_from_u64(seed));
+    let page = |seed| {
+        recommend(
+            &profile,
+            &catalog,
+            30,
+            false,
+            &mut StdRng::seed_from_u64(seed),
+        )
+    };
     let first = page(1);
     assert_eq!(first.picks.len(), 30);
-    let ids: HashSet<i64> = first.picks.iter().map(|pick| catalog[pick.index].id).collect();
+    let ids: HashSet<i64> = first
+        .picks
+        .iter()
+        .map(|pick| catalog[pick.index].id)
+        .collect();
     assert_eq!(ids.len(), 30, "一屏里不能有重复");
     assert_eq!(first, page(1), "同样的随机数要得到同样的一屏");
     assert_ne!(first.picks, page(2).picks, "换一组随机数应当换一屏");
@@ -107,7 +134,10 @@ fn new_users_mostly_get_hot_lists_spread_over_categories_and_sites() {
     let catalog = catalog();
     let tally = run(&Profile::default(), &catalog, 30, 200);
     let hot = tally.why[&Why::Hot];
-    assert!((23.0..=25.0).contains(&hot), "新用户每屏约 24 格热门，实际 {hot}");
+    assert!(
+        (23.0..=25.0).contains(&hot),
+        "新用户每屏约 24 格热门，实际 {hot}"
+    );
     // 各分类大致均分，没有主打。
     for category in CATEGORIES {
         let share = tally.per_category[category];
@@ -141,12 +171,24 @@ fn hot_share_shrinks_as_the_profile_fills_up() {
     let mut previous = f32::MAX;
     for liked in [0.0, 5.0, 10.0, 20.0, 40.0] {
         let mut profile = Profile::default();
-        profile.categories.insert("jav".into(), counter(liked, 0.0, liked));
-        let hot = run(&profile, &catalog, 30, 60).why.get(&Why::Hot).copied().unwrap_or(0.0);
-        assert!(hot < previous || liked >= 20.0, "喜欢 {liked} 次时热门 {hot} 格");
+        profile
+            .categories
+            .insert("jav".into(), counter(liked, 0.0, liked));
+        let hot = run(&profile, &catalog, 30, 60)
+            .why
+            .get(&Why::Hot)
+            .copied()
+            .unwrap_or(0.0);
+        assert!(
+            hot < previous || liked >= 20.0,
+            "喜欢 {liked} 次时热门 {hot} 格"
+        );
         previous = hot;
     }
-    assert!((1.5..=3.5).contains(&previous), "画像攒够后还留约 8% 的热门，实际 {previous}");
+    assert!(
+        (1.5..=3.5).contains(&previous),
+        "画像攒够后还留约 8% 的热门，实际 {previous}"
+    );
 }
 
 #[test]
@@ -178,7 +220,13 @@ fn ignored_categories_fade_gradually() {
         profile
             .categories
             .insert("asmr".into(), counter(0.0, ignored * 0.2, ignored));
-        shares.push(run(&profile, &catalog, 30, 300).per_category.get("asmr").copied().unwrap_or(0.0));
+        shares.push(
+            run(&profile, &catalog, 30, 300)
+                .per_category
+                .get("asmr")
+                .copied()
+                .unwrap_or(0.0),
+        );
     }
     for pair in shares.windows(2) {
         assert!(pair[1] < pair[0], "越不点应当给得越少：{shares:?}");
@@ -191,7 +239,9 @@ fn marginal_categories_only_come_back_as_probes_near_the_users_taste() {
     let catalog = catalog();
     let mut profile = veteran();
     // 展示了 40 次一次没点：a=0，b=8，估计值 0.1，低于边缘化的线。
-    profile.categories.insert("asmr".into(), counter(0.0, 8.0, 40.0));
+    profile
+        .categories
+        .insert("asmr".into(), counter(0.0, 8.0, 40.0));
     assert!(profile.categories["asmr"].marginal());
     let pages = 400;
     let tally = run(&profile, &catalog, 30, pages);
@@ -214,13 +264,18 @@ fn marginal_categories_only_come_back_as_probes_near_the_users_taste() {
         }
     }
     let rate = probes as f32 / pages as f32;
-    assert!((0.22..=0.38).contains(&rate), "标准强度下约三成的屏有一格试水，实际 {rate}");
+    assert!(
+        (0.22..=0.38).contains(&rate),
+        "标准强度下约三成的屏有一格试水，实际 {rate}"
+    );
 }
 
 #[test]
 fn a_probe_the_user_opens_brings_the_category_back() {
     let mut profile = veteran();
-    profile.categories.insert("asmr".into(), counter(0.0, 8.0, 40.0));
+    profile
+        .categories
+        .insert("asmr".into(), counter(0.0, 8.0, 40.0));
     assert!(profile.categories["asmr"].marginal());
     // 浏览器在用户打开试水内容时给这个分类记一次喜欢。
     profile.categories.get_mut("asmr").unwrap().liked += 1.0;
@@ -235,7 +290,9 @@ fn probes_fall_back_to_hot_items_when_nothing_matches_the_taste() {
     let mut profile = veteran();
     profile.tags.clear();
     profile.strength = Strength::Bold;
-    profile.categories.insert("asmr".into(), counter(0.0, 8.0, 40.0));
+    profile
+        .categories
+        .insert("asmr".into(), counter(0.0, 8.0, 40.0));
     let tally = run(&profile, &catalog, 30, 200);
     let ranks: Vec<Option<i32>> = tally
         .pages
@@ -245,7 +302,10 @@ fn probes_fall_back_to_hot_items_when_nothing_matches_the_taste() {
         .map(|pick| catalog[pick.index].hot_rank)
         .collect();
     assert!(ranks.len() > 60, "大胆强度下试水更勤：{}", ranks.len());
-    assert!(ranks.iter().all(|rank| matches!(rank, Some(1..=2))), "{ranks:?}");
+    assert!(
+        ranks.iter().all(|rank| matches!(rank, Some(1..=2))),
+        "{ranks:?}"
+    );
 }
 
 #[test]
@@ -253,7 +313,9 @@ fn everything_marginal_still_fills_the_page() {
     let catalog = catalog();
     let mut profile = Profile::default();
     for category in CATEGORIES {
-        profile.categories.insert(category.into(), counter(0.0, 10.0, 50.0));
+        profile
+            .categories
+            .insert(category.into(), counter(0.0, 10.0, 50.0));
     }
     let page = recommend(&profile, &catalog, 30, false, &mut StdRng::seed_from_u64(3));
     assert_eq!(page.picks.len(), 30);
@@ -308,7 +370,10 @@ fn disliked_tags_are_kept_out_and_liked_tags_come_first() {
         }
     }
     // 候选里只有四分之一带这个标签。
-    assert!(liked * 2 > total, "兴趣格子里带喜欢标签的应当过半：{liked}/{total}");
+    assert!(
+        liked * 2 > total,
+        "兴趣格子里带喜欢标签的应当过半：{liked}/{total}"
+    );
 }
 
 #[test]
@@ -317,12 +382,20 @@ fn orientation_preference_tilts_the_page() {
     let mut profile = veteran();
     profile.orientation = "portrait".into();
     let tally = run(&profile, &catalog, 30, 50);
-    let picks: Vec<&Pick> = tally.pages.iter().flat_map(|page| page.picks.iter()).collect();
+    let picks: Vec<&Pick> = tally
+        .pages
+        .iter()
+        .flat_map(|page| page.picks.iter())
+        .collect();
     let portrait = picks
         .iter()
         .filter(|pick| catalog[pick.index].orientation == "portrait")
         .count();
-    assert!(portrait as f32 > picks.len() as f32 * 0.6, "{portrait}/{}", picks.len());
+    assert!(
+        portrait as f32 > picks.len() as f32 * 0.6,
+        "{portrait}/{}",
+        picks.len()
+    );
 }
 
 #[test]
@@ -333,7 +406,9 @@ fn a_chosen_category_fills_the_whole_page() {
         .collect();
     let mut profile = veteran();
     // 即使这个分类已经被边缘化，用户点进来就照常给。
-    profile.categories.insert("anime".into(), counter(0.0, 9.0, 50.0));
+    profile
+        .categories
+        .insert("anime".into(), counter(0.0, 9.0, 50.0));
     let page = recommend(&profile, &catalog, 30, true, &mut StdRng::seed_from_u64(5));
     assert_eq!(page.picks.len(), 30);
     assert_eq!(page.explain.probe + page.explain.explore, 0);
@@ -349,24 +424,34 @@ fn neighbours_differ_when_the_page_allows_it() {
     for page in &tally.pages {
         for pair in page.picks.windows(2) {
             pairs += 1;
-            same += usize::from(
-                catalog[pair[0].index].category == catalog[pair[1].index].category,
-            );
+            same += usize::from(catalog[pair[0].index].category == catalog[pair[1].index].category);
         }
     }
-    assert!((same as f32) < pairs as f32 * 0.12, "相邻同分类 {same}/{pairs}");
+    assert!(
+        (same as f32) < pairs as f32 * 0.12,
+        "相邻同分类 {same}/{pairs}"
+    );
 }
 
 #[test]
 fn small_or_empty_inputs_are_handled() {
     let catalog = catalog();
     let mut rng = StdRng::seed_from_u64(1);
-    assert!(recommend(&veteran(), &[], 30, false, &mut rng).picks.is_empty());
-    assert!(recommend(&veteran(), &catalog, 0, false, &mut rng).picks.is_empty());
+    assert!(recommend(&veteran(), &[], 30, false, &mut rng)
+        .picks
+        .is_empty());
+    assert!(recommend(&veteran(), &catalog, 0, false, &mut rng)
+        .picks
+        .is_empty());
     let few = &catalog[..7];
     let page = recommend(&veteran(), few, 30, false, &mut rng);
     assert_eq!(page.picks.len(), 7, "候选不够时有多少给多少");
-    assert_eq!(recommend(&veteran(), &catalog, 1, false, &mut rng).picks.len(), 1);
+    assert_eq!(
+        recommend(&veteran(), &catalog, 1, false, &mut rng)
+            .picks
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -381,7 +466,10 @@ fn hostile_profiles_are_tamed() {
     let profile: Profile = serde_json::from_value(json).unwrap();
     let profile = profile.sanitized();
     let jav = profile.categories["jav"];
-    assert_eq!((jav.liked, jav.passed, jav.fatigue, jav.shown), (1000.0, 0.0, 50.0, 0.0));
+    assert_eq!(
+        (jav.liked, jav.passed, jav.fatigue, jav.shown),
+        (1000.0, 0.0, 50.0, 0.0)
+    );
     assert_eq!(profile.kinds["video"], 0.0);
     assert_eq!((profile.tags["x"], profile.tags["y"]), (10.0, -10.0));
     assert_eq!(profile.orientation, "");
@@ -403,13 +491,32 @@ fn hostile_profiles_are_tamed() {
 fn quality_combines_source_ranking_and_in_house_popularity() {
     let base = Candidate::default();
     assert_eq!(base.quality(), 0.0);
-    let top = Candidate { hot_rank: Some(1), ..base.clone() };
-    let lower = Candidate { hot_rank: Some(30), ..base.clone() };
-    let stale = Candidate { hot_rank: Some(1), hot_age_days: 6.0, ..base.clone() };
+    let top = Candidate {
+        hot_rank: Some(1),
+        ..base.clone()
+    };
+    let lower = Candidate {
+        hot_rank: Some(30),
+        ..base.clone()
+    };
+    let stale = Candidate {
+        hot_rank: Some(1),
+        hot_age_days: 6.0,
+        ..base.clone()
+    };
     assert!(top.hotness() > lower.hotness() && top.hotness() > stale.hotness());
     assert_eq!(top.hotness(), 1.0);
-    let popular = Candidate { opens: 200, likes: 30, ..base.clone() };
+    let popular = Candidate {
+        opens: 200,
+        likes: 30,
+        ..base.clone()
+    };
     assert!(popular.quality() > 0.5 && popular.quality() < 1.0);
-    let both = Candidate { hot_rank: Some(30), opens: 200, likes: 30, ..base };
+    let both = Candidate {
+        hot_rank: Some(30),
+        opens: 200,
+        likes: 30,
+        ..base
+    };
     assert!(both.quality() > popular.quality() && both.quality() > lower.quality());
 }

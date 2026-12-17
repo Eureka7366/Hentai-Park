@@ -173,7 +173,8 @@ impl Profile {
         }
         self.tags.retain(|_, weight| weight.is_finite());
         if self.tags.len() > MAX_PROFILE_TAGS {
-            let mut weights: Vec<(String, f32)> = std::mem::take(&mut self.tags).into_iter().collect();
+            let mut weights: Vec<(String, f32)> =
+                std::mem::take(&mut self.tags).into_iter().collect();
             weights.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()).then_with(|| a.0.cmp(&b.0)));
             weights.truncate(MAX_PROFILE_TAGS);
             self.tags = weights.into_iter().collect();
@@ -202,7 +203,10 @@ impl Profile {
             .map(|(tag, weight)| (tag, *weight))
             .collect();
         tags.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        tags.into_iter().take(max).map(|(tag, _)| tag.clone()).collect()
+        tags.into_iter()
+            .take(max)
+            .map(|(tag, _)| tag.clone())
+            .collect()
     }
 
     fn category(&self, key: &str) -> Counter {
@@ -365,7 +369,10 @@ pub fn recommend(
     } else {
         marginal
     };
-    explain.marginal = marginal.iter().map(|category| category.to_string()).collect();
+    explain.marginal = marginal
+        .iter()
+        .map(|category| category.to_string())
+        .collect();
 
     let mut chosen = Chosen::new(candidates, limit, fixed_category);
 
@@ -415,7 +422,7 @@ pub fn recommend(
                     .copied()
                     .filter(|&index| chosen.free(index) && candidates[index].hot_rank.is_some())
                     .map(|index| {
-                        let from_source = chosen.from_source(&candidates[index].source) as f32;
+                        let from_source = chosen.taken_from(&candidates[index].source) as f32;
                         // 同一个站已经取过的，往后让：等于每个站的榜各取一点。
                         let key = candidates[index].hotness() / (1.0 + from_source)
                             + 0.15 * affinity[index].max(0.0).tanh();
@@ -518,7 +525,9 @@ pub fn recommend(
         let mut rest: Vec<usize> = usable
             .iter()
             .copied()
-            .filter(|&index| chosen.free(index) && !marginal.contains(&candidates[index].category.as_str()))
+            .filter(|&index| {
+                chosen.free(index) && !marginal.contains(&candidates[index].category.as_str())
+            })
             .collect();
         rest.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
         for index in rest {
@@ -614,7 +623,7 @@ impl<'a> Chosen<'a> {
         !self.used.contains(&index) && !self.ids.contains(&self.candidates[index].id)
     }
 
-    fn from_source(&self, source: &str) -> usize {
+    fn taken_from(&self, source: &str) -> usize {
         self.per_source.get(source).copied().unwrap_or(0)
     }
 
@@ -639,8 +648,14 @@ impl<'a> Chosen<'a> {
         }
         self.used.insert(index);
         self.ids.insert(candidate.id);
-        *self.per_category.entry(candidate.category.as_str()).or_default() += 1;
-        *self.per_source.entry(candidate.source.as_str()).or_default() += 1;
+        *self
+            .per_category
+            .entry(candidate.category.as_str())
+            .or_default() += 1;
+        *self
+            .per_source
+            .entry(candidate.source.as_str())
+            .or_default() += 1;
         self.picks.push(Pick { index, why });
         true
     }

@@ -342,7 +342,14 @@ mod tests {
     #[test]
     fn different_spellings_become_one_tag() {
         let book = book();
-        for raw in ["Big Tits", "big_tits", "#big-tits", "ＢＩＧ　ＴＩＴＳ", "巨乳", "大胸"] {
+        for raw in [
+            "Big Tits",
+            "big_tits",
+            "#big-tits",
+            "ＢＩＧ　ＴＩＴＳ",
+            "巨乳",
+            "大胸",
+        ] {
             assert_eq!(
                 book.normalize("other", "video", raw).as_deref(),
                 Some("巨乳"),
@@ -355,7 +362,8 @@ mod tests {
             Some("巨乳")
         );
         assert_eq!(
-            book.normalize("demo", "video", "female:dark skin").as_deref(),
+            book.normalize("demo", "video", "female:dark skin")
+                .as_deref(),
             Some("黑皮")
         );
     }
@@ -368,7 +376,8 @@ mod tests {
             Some("桐岡さつき")
         );
         assert_eq!(
-            book.normalize("other", "video", " Some_New-Tag ").as_deref(),
+            book.normalize("other", "video", " Some_New-Tag ")
+                .as_deref(),
             Some("some new tag")
         );
     }
@@ -376,7 +385,15 @@ mod tests {
     #[test]
     fn metadata_namespaces_and_junk_are_dropped() {
         let book = book();
-        for raw in ["artist:pop", "language:chinese", "group:x", "", "  ", "#", "12345"] {
+        for raw in [
+            "artist:pop",
+            "language:chinese",
+            "group:x",
+            "",
+            "  ",
+            "#",
+            "12345",
+        ] {
             assert_eq!(book.normalize("ehentai", "comic", raw), None, "{raw:?}");
         }
         let long = "很".repeat(MAX_TAG_CHARS + 1);
@@ -387,16 +404,19 @@ mod tests {
     fn comic_sites_borrow_the_shared_pack() {
         let book = book();
         assert_eq!(
-            book.normalize("hitomi", "comic", "female:stockings").as_deref(),
+            book.normalize("hitomi", "comic", "female:stockings")
+                .as_deref(),
             Some("长筒袜")
         );
         assert_eq!(
-            book.normalize("hitomi", "comic", "parody:original").as_deref(),
+            book.normalize("hitomi", "comic", "parody:original")
+                .as_deref(),
             Some("原创")
         );
         // 视频站不借用。
         assert_eq!(
-            book.normalize("tube", "video", "parody:original").as_deref(),
+            book.normalize("tube", "video", "parody:original")
+                .as_deref(),
             Some("original")
         );
     }

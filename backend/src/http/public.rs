@@ -133,7 +133,7 @@ pub async fn item(
 }
 
 /// 列表里的一格。封面给的是源站地址，浏览器自己去取；能直接播的给出跳转入口。
-fn tile(item: &ItemRow, way: Way, confidence: &str) -> Value {
+pub(super) fn tile(item: &ItemRow, way: Way, confidence: &str) -> Value {
     let mut tile = json!({
         "id": item.id,
         "kind": item.media_kind,
@@ -144,8 +144,13 @@ fn tile(item: &ItemRow, way: Way, confidence: &str) -> Value {
         "cover": {"url": item.cover_url, "aspect": item.cover_aspect},
         "duration_seconds": item.duration_seconds,
         "language": item.language,
-        "tags": item.source_tags.0,
+        "tags": item.tags,
+        "source_tags": item.source_tags.0,
         "authors": item.authors.0,
+        "orientation": item.orientation,
+        "region": item.region,
+        "skin": item.skin,
+        "hot_rank": item.hot_rank,
         "way": way,
         "confidence": confidence,
     });

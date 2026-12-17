@@ -4,8 +4,10 @@
 pub mod admin;
 pub mod extract;
 pub mod media;
+pub mod open;
 pub mod probe;
 pub mod public;
+pub mod recommend;
 
 use std::{any::Any, time::Duration};
 
@@ -85,6 +87,55 @@ pub fn route_table() -> Vec<Route> {
             Json,
             Public,
             get(public::item),
+        ),
+        route(
+            Method::GET,
+            "/api/v1/items/{id}/open",
+            Json,
+            Public,
+            get(open::open_item),
+        ),
+        route(
+            Method::GET,
+            "/api/v1/items/{id}/pages",
+            Json,
+            Public,
+            get(open::pages),
+        ),
+        route(
+            Method::POST,
+            "/api/v1/items/lookup",
+            Json,
+            Public,
+            post(recommend::lookup),
+        ),
+        route(
+            Method::POST,
+            "/api/v1/recommend",
+            Json,
+            Public,
+            post(recommend::recommend),
+        ),
+        route(
+            Method::GET,
+            "/api/v1/search",
+            Json,
+            Public,
+            get(recommend::search),
+        ),
+        route(
+            Method::GET,
+            "/api/v1/catalog",
+            Json,
+            Public,
+            get(recommend::catalog),
+        ),
+        route(
+            Method::POST,
+            "/api/v1/events",
+            Json,
+            Public,
+            post(recommend::events),
         ),
         route(
             Method::GET,

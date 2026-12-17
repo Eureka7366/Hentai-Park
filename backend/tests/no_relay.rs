@@ -37,6 +37,34 @@ const ROUTES: &[(&str, &str, EgressClass, Access)] = &[
     ),
     (
         "GET",
+        "/api/v1/items/{id}/open",
+        EgressClass::Json,
+        Access::Public,
+    ),
+    // 漫画的图片地址清单：只有地址，图片由浏览器直接向源站取。
+    (
+        "GET",
+        "/api/v1/items/{id}/pages",
+        EgressClass::Json,
+        Access::Public,
+    ),
+    (
+        "POST",
+        "/api/v1/items/lookup",
+        EgressClass::Json,
+        Access::Public,
+    ),
+    (
+        "POST",
+        "/api/v1/recommend",
+        EgressClass::Json,
+        Access::Public,
+    ),
+    ("GET", "/api/v1/search", EgressClass::Json, Access::Public),
+    ("GET", "/api/v1/catalog", EgressClass::Json, Access::Public),
+    ("POST", "/api/v1/events", EgressClass::Json, Access::Public),
+    (
+        "GET",
         "/media/play/{id}",
         EgressClass::Redirect,
         Access::Public,

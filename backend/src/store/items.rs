@@ -194,11 +194,9 @@ pub struct FeedQuery<'a> {
     pub limit: i64,
 }
 
-/// 第一期的列表：按最近见到的时间倒序。只包含已准入的源，并且这类浏览器上
-/// 封面能直连、正片有看法的作品。推荐排序在第二期替换这里的 `order by`。
-pub async fn feed(pool: &PgPool, query: &FeedQuery<'_>) -> Result<Vec<FeedRow>, sqlx::Error> {
-    sqlx::query_as(
-        "select i.*, body.way, body.confidence
+/// 一条作品对某类浏览器可见的条件：源已准入，封面能直连，正片有看法。
+/// 参数 `$1` 是浏览器类别。所有面向用户的列表都从这里取，保证口径一致。
+const VISIBLE: &str = "
          from items i
          join sources s
            on s.key = i.source_key
@@ -214,13 +212,18 @@ pub async fn feed(pool: &PgPool, query: &FeedQuery<'_>) -> Result<Vec<FeedRow>, 
           and cover.client_class = $1
           and cover.part = 'cover'
           and cover.way = 'direct'
-         where i.cover_url <> ''
+         where i.cover_url <> ''";
+
+/// 最新列表：按最近见到的时间倒序。只包含当前这类浏览器看得到的作品。
+pub async fn feed(pool: &PgPool, query: &FeedQuery<'_>) -> Result<Vec<FeedRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "select i.*, body.way, body.confidence {VISIBLE}
            and ($2::text is null or i.category = $2)
            and (not $3 or body.way in ('direct', 'embed'))
            and ($4::timestamptz is null or (i.last_seen_at, i.id) < ($4, $5))
          order by i.last_seen_at desc, i.id desc
-         limit $6",
-    )
+         limit $6"
+    ))
     .bind(query.client_class.as_str())
     .bind(query.category)
     .bind(query.watchable_only)
@@ -229,6 +232,202 @@ pub async fn feed(pool: &PgPool, query: &FeedQuery<'_>) -> Result<Vec<FeedRow>, 
     .bind(query.limit)
     .fetch_all(pool)
     .await
+}
+
+/// 推荐的一条候选：作品、它在当前浏览器上的看法、站内的打开和喜欢次数。
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct CandidateRow {
+    #[sqlx(flatten)]
+    pub item: ItemRow,
+    pub way: String,
+    pub confidence: String,
+    pub opens: i64,
+    pub likes: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct CandidateQuery<'a> {
+    pub client_class: ClientClass,
+    /// 从哪些分类里取。
+    pub categories: &'a [String],
+    /// 这些作品用户已经见过，不再取。
+    pub seen: &'a [i64],
+    /// 用户喜欢的标签：每个分类里另取一批带这些标签的。
+    pub liked_tags: &'a [String],
+    /// 只要能在站内看的（直接播或嵌入）。
+    pub watchable_only: bool,
+    /// 沉浸模式：只要能直接播的视频。
+    pub direct_video_only: bool,
+    /// 每个分类各取多少：热门榜、随机、按标签。
+    pub hot: i64,
+    pub random: i64,
+    pub tagged: i64,
+    /// 随机样本从哪里开始取（0 到 1）。
+    pub shuffle_from: f32,
+}
+
+/// 取推荐的候选。每个分类取三批：热门榜靠前的、一段随机样本、带用户喜欢标签的。
+/// 三批可能重叠，调用方按编号去重。
+pub async fn candidates(
+    pool: &PgPool,
+    query: &CandidateQuery<'_>,
+) -> Result<Vec<CandidateRow>, sqlx::Error> {
+    // 每一批都在可见范围内各自限量：先限量再过滤的话，名额会被看不到的作品占掉。
+    let filters = "
+           and i.category = c.category
+           and i.id <> all($3)
+           and (not $4 or body.way in ('direct', 'embed'))
+           and (not $5 or (i.media_kind = 'video' and body.way = 'direct'))";
+    sqlx::query_as(&format!(
+        "select i.*, body.way, body.confidence,
+                coalesce(st.opens, 0) as opens, coalesce(st.likes, 0) as likes
+         from unnest($2::text[]) as c (category)
+         cross join lateral (
+             (select i.id {VISIBLE} {filters} and i.hot_rank is not null
+               order by i.hot_rank, i.hot_seen_at desc limit $6)
+             union
+             (select i.id {VISIBLE} {filters} and i.shuffle >= $9
+               order by i.shuffle limit $7)
+             union
+             (select i.id {VISIBLE} {filters} and i.shuffle < $9
+               order by i.shuffle limit $7)
+             union
+             (select i.id {VISIBLE} {filters} and i.tags && $10
+               order by i.shuffle limit $8)
+         ) pick
+         join items i on i.id = pick.id
+         join source_capabilities body
+           on body.source_key = i.source_key
+          and body.client_class = $1
+          and body.part = case i.media_kind
+                when 'video' then 'video' when 'voice' then 'audio' when 'comic' then 'image' end
+         left join item_stats st on st.item_id = i.id"
+    ))
+    .bind(query.client_class.as_str())
+    .bind(query.categories)
+    .bind(query.seen)
+    .bind(query.watchable_only)
+    .bind(query.direct_video_only)
+    .bind(query.hot)
+    .bind(query.random)
+    .bind(query.tagged)
+    .bind(query.shuffle_from)
+    .bind(query.liked_tags)
+    .fetch_all(pool)
+    .await
+}
+
+/// 当前这类浏览器看得到内容的分类，以及各有多少条。
+pub async fn category_counts(
+    pool: &PgPool,
+    client_class: ClientClass,
+) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "select i.category, count(*) {VISIBLE} group by i.category order by i.category"
+    ))
+    .bind(client_class.as_str())
+    .fetch_all(pool)
+    .await
+}
+
+/// 看得到的作品里最常见的标签。
+pub async fn top_tags(
+    pool: &PgPool,
+    client_class: ClientClass,
+    limit: i64,
+) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "select t.tag, count(*) as uses
+         from (select i.tags {VISIBLE}) visible
+         cross join lateral unnest(visible.tags) as t (tag)
+         group by t.tag order by uses desc, t.tag limit $2"
+    ))
+    .bind(client_class.as_str())
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchQuery<'a> {
+    pub client_class: ClientClass,
+    /// 标题里要包含的文字（已转义 LIKE 通配符）。
+    pub title_pattern: &'a str,
+    /// 可以命中的标签：原词清理后的写法，以及别名表里的统一写法。
+    pub tags: &'a [String],
+    pub category: Option<&'a str>,
+    pub offset: i64,
+    pub limit: i64,
+}
+
+/// 搜索：标题包含，或带这个标签。热门榜上的和站内打开多的排前面。
+pub async fn search(pool: &PgPool, query: &SearchQuery<'_>) -> Result<Vec<FeedRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "select i.*, body.way, body.confidence {VISIBLE}
+           and (i.title ilike $2 escape '\\' or i.tags && $3)
+           and ($4::text is null or i.category = $4)
+         order by (i.tags && $3) desc, i.hot_rank nulls last,
+                  (select st.opens from item_stats st where st.item_id = i.id) desc nulls last,
+                  i.last_seen_at desc, i.id desc
+         offset $5 limit $6"
+    ))
+    .bind(query.client_class.as_str())
+    .bind(query.title_pattern)
+    .bind(query.tags)
+    .bind(query.category)
+    .bind(query.offset)
+    .bind(query.limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 一批作品里对当前浏览器可见的那些，顺序不保证。收藏和历史用它刷新卡片。
+pub async fn visible_by_ids(
+    pool: &PgPool,
+    client_class: ClientClass,
+    ids: &[i64],
+) -> Result<Vec<FeedRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "select i.*, body.way, body.confidence {VISIBLE} and i.id = any($2)"
+    ))
+    .bind(client_class.as_str())
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+}
+
+/// 记一批打开和喜欢。只给目录里有的作品记，编号不存在的悄悄略过。
+pub async fn bump_stats(
+    pool: &PgPool,
+    opens: &[i64],
+    likes: &[i64],
+    unlikes: &[i64],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "insert into item_stats (item_id, opens, likes)
+         select i.id,
+                (select count(*) from unnest($1::bigint[]) as o (id) where o.id = i.id),
+                greatest(
+                    (select count(*) from unnest($2::bigint[]) as l (id) where l.id = i.id)
+                      - (select count(*) from unnest($3::bigint[]) as u (id) where u.id = i.id),
+                    0)
+         from items i
+         where i.id = any($1) or i.id = any($2) or i.id = any($3)
+         on conflict (item_id) do update set
+             opens = item_stats.opens + excluded.opens,
+             likes = greatest(
+                 item_stats.likes
+                   + (select count(*) from unnest($2::bigint[]) as l (id) where l.id = item_stats.item_id)
+                   - (select count(*) from unnest($3::bigint[]) as u (id) where u.id = item_stats.item_id),
+                 0),
+             updated_at = now()",
+    )
+    .bind(opens)
+    .bind(likes)
+    .bind(unlikes)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// 一次抓取的记录。

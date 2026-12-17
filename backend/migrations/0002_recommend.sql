@@ -48,17 +48,6 @@ create table page_lists (
     primary key (item_id, chapter)
 );
 
--- 小说正文的限时缓存。纯文本，到期即删。
-create table text_chapters (
-    item_id     bigint not null references items (id) on delete cascade,
-    chapter     text not null,
-    title       text not null default '',
-    paragraphs  jsonb not null,
-    resolved_at timestamptz not null default now(),
-    expires_at  timestamptz not null,
-    primary key (item_id, chapter)
-);
-
 -- 作品在源站的页面地址与分集目录的缓存（“去源站看”和选集用）。
 create table item_details (
     item_id     bigint primary key references items (id) on delete cascade,

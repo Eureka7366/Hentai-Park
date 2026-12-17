@@ -1,6 +1,7 @@
 //! 数据库存取。每个函数对应一件完整的事，调用方不拼 SQL。
 
 pub mod items;
+pub mod open;
 pub mod play;
 pub mod probe;
 pub mod sources;

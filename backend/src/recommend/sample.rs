@@ -50,7 +50,10 @@ mod tests {
             let samples: Vec<f32> = (0..20_000).map(|_| beta(&mut rng, a, b)).collect();
             assert!(samples.iter().all(|x| (0.0..=1.0).contains(x)));
             let mean = samples.iter().sum::<f32>() / samples.len() as f32;
-            assert!((mean - a / (a + b)).abs() < 0.01, "Beta({a},{b}) 均值 {mean}");
+            assert!(
+                (mean - a / (a + b)).abs() < 0.01,
+                "Beta({a},{b}) 均值 {mean}"
+            );
         }
     }
 

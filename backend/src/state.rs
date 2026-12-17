@@ -35,6 +35,8 @@ pub struct Settings {
     pub host_concurrency: usize,
     /// 一次探针检查默认取几个作品作样本。
     pub probe_items: usize,
+    /// 分类和常见标签的目录在内存里放多久。
+    pub catalog_ttl: Duration,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             host_timeout: Duration::from_secs(45),
             host_concurrency: 4,
             probe_items: 3,
+            catalog_ttl: Duration::from_secs(300),
         }
     }
 }
@@ -60,6 +63,9 @@ pub struct Inner {
     admin_token_sha256: Option<[u8; 32]>,
     host_permits: Semaphore,
     pub(crate) play_flights: Flights<(i64, String)>,
+    pub(crate) open_flights: Flights<(i64, String)>,
+    /// 分类和常见标签的目录，按浏览器类别各存一份。
+    pub(crate) catalog_cache: Mutex<HashMap<&'static str, (std::time::Instant, serde_json::Value)>>,
 }
 
 #[derive(Clone)]
@@ -113,6 +119,8 @@ impl AppState {
             host_permits: Semaphore::new(settings.host_concurrency.max(1)),
             settings,
             play_flights: Flights::default(),
+            open_flights: Flights::default(),
+            catalog_cache: Mutex::default(),
         }))
     }
 
