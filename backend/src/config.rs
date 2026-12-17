@@ -1,0 +1,240 @@
+//! 启动配置，全部来自环境变量（`PARK_BACKEND_*`）。
+//!
+//! 出口检查的类别、白名单和体积上限不是配置项：它们是代码里的常量。
+
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
+
+use url::Url;
+
+/// 管理口令的最短长度。
+pub const MIN_ADMIN_TOKEN_CHARS: usize = 24;
+/// 没有设置 `PARK_BACKEND_LISTEN` 时的监听地址：只对本机开放。
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub listen: SocketAddr,
+    pub database_url: String,
+    pub db_connections: u32,
+    /// 插件运行时的数据目录。
+    pub data_dir: PathBuf,
+    /// 插件包目录（仓库的 `assets/sources`）。
+    pub sources_dir: PathBuf,
+    /// 运行时垫片文件。
+    pub polyfills: PathBuf,
+    pub admin_token: Option<String>,
+    /// 插件访问源站用的上游代理。只影响后台取列表和地址，不影响用户的浏览器。
+    pub proxy: Option<Url>,
+    pub adult_confirmed: bool,
+    /// 定时抓取的间隔；`None` 表示关闭。
+    pub crawl_interval: Option<Duration>,
+    pub crawl_pages: u32,
+    pub host_concurrency: usize,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ConfigError {
+    #[error("缺少环境变量 {0}")]
+    Missing(&'static str),
+    #[error("环境变量 {0} 的值不对：{1}")]
+    Invalid(&'static str, &'static str),
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// 从任意来源读取，便于测试。空字符串等同于没有设置。
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let get = |name: &'static str| {
+            lookup(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        let number = |name: &'static str, default: u64, min: u64, max: u64| match get(name) {
+            None => Ok(default),
+            Some(text) => text
+                .parse::<u64>()
+                .ok()
+                .filter(|value| (min..=max).contains(value))
+                .ok_or(ConfigError::Invalid(name, "不是范围内的整数")),
+        };
+        let flag = |name: &'static str| match get(name).as_deref() {
+            None | Some("0" | "false" | "no") => Ok(false),
+            Some("1" | "true" | "yes") => Ok(true),
+            Some(_) => Err(ConfigError::Invalid(name, "只能是 1 或 0")),
+        };
+
+        let listen = get("PARK_BACKEND_LISTEN")
+            .unwrap_or_else(|| DEFAULT_LISTEN.to_owned())
+            .parse()
+            .map_err(|_| ConfigError::Invalid("PARK_BACKEND_LISTEN", "要写成 地址:端口"))?;
+        let database_url = get("PARK_BACKEND_DATABASE_URL")
+            .ok_or(ConfigError::Missing("PARK_BACKEND_DATABASE_URL"))?;
+        if !(database_url.starts_with("postgres://") || database_url.starts_with("postgresql://")) {
+            return Err(ConfigError::Invalid(
+                "PARK_BACKEND_DATABASE_URL",
+                "要以 postgres:// 开头",
+            ));
+        }
+        let data_dir =
+            PathBuf::from(get("PARK_BACKEND_DATA_DIR").unwrap_or_else(|| "data".to_owned()));
+        let sources_dir = PathBuf::from(
+            get("PARK_BACKEND_SOURCES_DIR").unwrap_or_else(|| "../assets/sources".to_owned()),
+        );
+        let polyfills = PathBuf::from(
+            get("PARK_BACKEND_POLYFILLS").ok_or(ConfigError::Missing("PARK_BACKEND_POLYFILLS"))?,
+        );
+        let admin_token = get("PARK_BACKEND_ADMIN_TOKEN");
+        if admin_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() < MIN_ADMIN_TOKEN_CHARS)
+        {
+            return Err(ConfigError::Invalid(
+                "PARK_BACKEND_ADMIN_TOKEN",
+                "太短，至少 24 个字符",
+            ));
+        }
+        let proxy = match get("PARK_BACKEND_PROXY") {
+            None => None,
+            Some(text) => Some(
+                Url::parse(&text)
+                    .ok()
+                    .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+                    .ok_or(ConfigError::Invalid(
+                        "PARK_BACKEND_PROXY",
+                        "要是 http 或 https 代理地址（运行时只支持 CONNECT 代理）",
+                    ))?,
+            ),
+        };
+        let crawl_interval =
+            match number("PARK_BACKEND_CRAWL_INTERVAL_SECS", 1800, 0, 7 * 24 * 3600)? {
+                0 => None,
+                // 再短就是在刷源站了。
+                1..=299 => {
+                    return Err(ConfigError::Invalid(
+                        "PARK_BACKEND_CRAWL_INTERVAL_SECS",
+                        "不能短于 300 秒；0 表示关闭",
+                    ))
+                }
+                seconds => Some(Duration::from_secs(seconds)),
+            };
+        Ok(Self {
+            listen,
+            database_url,
+            db_connections: number("PARK_BACKEND_DB_CONNECTIONS", 10, 1, 200)? as u32,
+            data_dir,
+            sources_dir,
+            polyfills,
+            admin_token,
+            proxy,
+            adult_confirmed: flag("PARK_BACKEND_ADULT_CONFIRMED")?,
+            crawl_interval,
+            crawl_pages: number("PARK_BACKEND_CRAWL_PAGES", 1, 1, 5)? as u32,
+            host_concurrency: number("PARK_BACKEND_HOST_CONCURRENCY", 4, 1, 32)? as usize,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn config(pairs: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        Config::from_lookup(|name| map.get(name).cloned())
+    }
+
+    const BASE: [(&str, &str); 2] = [
+        ("PARK_BACKEND_DATABASE_URL", "postgres://park@db/park"),
+        ("PARK_BACKEND_POLYFILLS", "/srv/park/park_polyfills.js"),
+    ];
+
+    fn with(extra: &[(&'static str, &'static str)]) -> Result<Config, ConfigError> {
+        let mut pairs = BASE.to_vec();
+        pairs.extend_from_slice(extra);
+        config(&pairs)
+    }
+
+    #[test]
+    fn defaults_are_conservative() {
+        let config = with(&[]).unwrap();
+        assert_eq!(config.listen.to_string(), "127.0.0.1:8787");
+        assert_eq!(config.admin_token, None);
+        assert_eq!(config.crawl_interval, Some(Duration::from_secs(1800)));
+        assert_eq!(config.crawl_pages, 1);
+        assert!(!config.adult_confirmed);
+        assert_eq!(config.proxy, None);
+    }
+
+    #[test]
+    fn required_values_are_checked() {
+        assert_eq!(
+            config(&[]).unwrap_err(),
+            ConfigError::Missing("PARK_BACKEND_DATABASE_URL")
+        );
+        assert_eq!(
+            config(&[("PARK_BACKEND_DATABASE_URL", "postgres://park@db/park")]).unwrap_err(),
+            ConfigError::Missing("PARK_BACKEND_POLYFILLS")
+        );
+        assert!(matches!(
+            config(&[
+                ("PARK_BACKEND_DATABASE_URL", "mysql://park@db/park"),
+                ("PARK_BACKEND_POLYFILLS", "p.js")
+            ]),
+            Err(ConfigError::Invalid("PARK_BACKEND_DATABASE_URL", _))
+        ));
+    }
+
+    #[test]
+    fn values_are_validated() {
+        assert!(matches!(
+            with(&[("PARK_BACKEND_ADMIN_TOKEN", "short")]),
+            Err(ConfigError::Invalid("PARK_BACKEND_ADMIN_TOKEN", _))
+        ));
+        let token = "0123456789abcdef01234567";
+        assert_eq!(
+            with(&[("PARK_BACKEND_ADMIN_TOKEN", token)])
+                .unwrap()
+                .admin_token
+                .as_deref(),
+            Some(token)
+        );
+        assert_eq!(
+            with(&[("PARK_BACKEND_CRAWL_INTERVAL_SECS", "0")])
+                .unwrap()
+                .crawl_interval,
+            None
+        );
+        assert!(with(&[("PARK_BACKEND_CRAWL_INTERVAL_SECS", "60")]).is_err());
+        assert!(with(&[("PARK_BACKEND_CRAWL_PAGES", "9")]).is_err());
+        assert!(with(&[("PARK_BACKEND_LISTEN", "8787")]).is_err());
+        assert!(with(&[("PARK_BACKEND_ADULT_CONFIRMED", "maybe")]).is_err());
+        assert!(
+            with(&[("PARK_BACKEND_ADULT_CONFIRMED", "1")])
+                .unwrap()
+                .adult_confirmed
+        );
+        assert!(with(&[("PARK_BACKEND_PROXY", "socks5://proxy.example.com:1080")]).is_err());
+        assert_eq!(
+            with(&[("PARK_BACKEND_PROXY", "http://proxy.example.com:3128")])
+                .unwrap()
+                .proxy
+                .unwrap()
+                .port(),
+            Some(3128)
+        );
+        // 空值等同于没有设置。
+        assert_eq!(
+            with(&[("PARK_BACKEND_ADMIN_TOKEN", "  ")])
+                .unwrap()
+                .admin_token,
+            None
+        );
+    }
+}

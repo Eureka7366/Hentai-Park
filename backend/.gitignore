@@ -1,0 +1,6 @@
+# 构建产物与本机运行数据
+/target/
+/data/
+/probe/node_modules/
+/probe/test-results/
+/deploy/.env

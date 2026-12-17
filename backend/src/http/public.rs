@@ -1,0 +1,199 @@
+//! 面向用户的接口：健康检查、推荐列表、单个作品。
+
+use axum::{extract::State, Json};
+use http::{HeaderMap, StatusCode};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use time::OffsetDateTime;
+
+use super::{
+    client_class,
+    extract::{ApiPath, ApiQuery},
+    visible_item, ApiError,
+};
+use crate::{
+    model::{category_in_scope, Way},
+    probe,
+    state::AppState,
+    store::{
+        self,
+        items::{FeedCursor, FeedQuery, ItemRow},
+    },
+};
+
+const DEFAULT_PAGE: i64 = 30;
+const MAX_PAGE: i64 = 60;
+
+pub async fn healthz() -> Json<Value> {
+    Json(json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")}))
+}
+
+/// 能否接待请求：数据库连得上才算。
+pub async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    sqlx::query_scalar::<_, i32>("select 1")
+        .fetch_one(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "就绪检查：数据库不可用");
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                "数据库暂时不可用",
+            )
+        })?;
+    Ok(Json(json!({"status": "ready"})))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FeedParams {
+    client: Option<String>,
+    category: Option<String>,
+    /// `1` 表示只要能在站内看的内容，不要“去源站看”。
+    watchable: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+/// 推荐列表。第一期按最近抓到的时间倒序；只包含已准入的源里、当前这类浏览器看得到的作品。
+pub async fn feed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ApiQuery(params): ApiQuery<FeedParams>,
+) -> Result<Json<Value>, ApiError> {
+    let class = client_class(params.client.as_deref(), &headers)?;
+    let category = params
+        .category
+        .as_deref()
+        .filter(|category| !category.is_empty());
+    if let Some(category) = category {
+        if !category_in_scope(category) {
+            return Err(ApiError::bad_request("没有这个分类"));
+        }
+    }
+    let cursor = match params.cursor.as_deref().filter(|cursor| !cursor.is_empty()) {
+        Some(text) => Some(parse_cursor(text).ok_or_else(|| ApiError::bad_request("cursor 不对"))?),
+        None => None,
+    };
+    let limit = params.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
+    let rows = store::items::feed(
+        &state.db,
+        &FeedQuery {
+            client_class: class,
+            category,
+            watchable_only: matches!(params.watchable.as_deref(), Some("1" | "true")),
+            cursor,
+            // 多取一条，用来判断还有没有下一页。
+            limit: limit + 1,
+        },
+    )
+    .await?;
+    let has_more = rows.len() as i64 > limit;
+    let page = &rows[..rows.len().min(limit as usize)];
+    let next_cursor = page
+        .last()
+        .filter(|_| has_more)
+        .map(|row| format_cursor(&row.item));
+    let items: Vec<Value> = page
+        .iter()
+        .map(|row| {
+            let way = Way::parse(&row.way).unwrap_or(Way::Hidden);
+            tile(&row.item, way, &row.confidence)
+        })
+        .collect();
+    Ok(Json(json!({
+        "client": class,
+        "items": items,
+        "next_cursor": next_cursor,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ItemParams {
+    client: Option<String>,
+}
+
+/// 单个作品，以及它在当前这类浏览器上怎么看。
+pub async fn item(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ApiPath(id): ApiPath<i64>,
+    ApiQuery(params): ApiQuery<ItemParams>,
+) -> Result<Json<Value>, ApiError> {
+    let class = client_class(params.client.as_deref(), &headers)?;
+    let visible = visible_item(&state, id, class).await?;
+    let mut body = tile(&visible.item, visible.way, &visible.confidence);
+    if visible.way == Way::Embed {
+        // 有地址模板的源可以直接给出嵌入页；靠插件现取的嵌入页在打开作品的流程里处理（第二期）。
+        let url = visible.embed_template.as_deref().and_then(|template| {
+            probe::embed_url(template, &visible.item.source_item_id, &state.url_policy)
+        });
+        body["embed"] = json!({"url": url.map(String::from)});
+    }
+    Ok(Json(body))
+}
+
+/// 列表里的一格。封面给的是源站地址，浏览器自己去取；能直接播的给出跳转入口。
+fn tile(item: &ItemRow, way: Way, confidence: &str) -> Value {
+    let mut tile = json!({
+        "id": item.id,
+        "kind": item.media_kind,
+        "category": item.category,
+        "source": item.source_key,
+        "title": item.title,
+        "subtitle": item.subtitle,
+        "cover": {"url": item.cover_url, "aspect": item.cover_aspect},
+        "duration_seconds": item.duration_seconds,
+        "language": item.language,
+        "tags": item.source_tags.0,
+        "authors": item.authors.0,
+        "way": way,
+        "confidence": confidence,
+    });
+    if way == Way::Direct && matches!(item.media_kind.as_str(), "video" | "voice") {
+        tile["play"] = json!({
+            "url": format!("/media/play/{}", item.id),
+            "report_url": format!("/media/check/{}", item.id),
+        });
+    }
+    tile
+}
+
+fn format_cursor(item: &ItemRow) -> String {
+    format!("{}.{}", item.last_seen_at.unix_timestamp_nanos(), item.id)
+}
+
+fn parse_cursor(text: &str) -> Option<FeedCursor> {
+    let (nanos, id) = text.split_once('.')?;
+    Some(FeedCursor {
+        last_seen_at: OffsetDateTime::from_unix_timestamp_nanos(nanos.parse().ok()?).ok()?,
+        id: id.parse().ok()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursors_round_trip() {
+        let at = OffsetDateTime::from_unix_timestamp_nanos(1_800_000_000_123_456_000).unwrap();
+        let cursor = parse_cursor(&format!("{}.{}", at.unix_timestamp_nanos(), 42)).unwrap();
+        assert_eq!(
+            cursor,
+            FeedCursor {
+                last_seen_at: at,
+                id: 42
+            }
+        );
+        for bad in [
+            "",
+            "1",
+            "a.b",
+            "1.",
+            ".2",
+            "99999999999999999999999999999999999999999.1",
+        ] {
+            assert!(parse_cursor(bad).is_none(), "不该接受 {bad:?}");
+        }
+    }
+}

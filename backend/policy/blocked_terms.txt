@@ -1,0 +1,98 @@
+# 内容底线的第一层：标题、简介、标签或作者里出现下面任何一个词，这条内容在入库前就被丢弃。
+#
+# 这是文字层面的粗筛，取向是宁可错杀。画面层面的判断由第二期的自动打标补上。
+# 一行一个词；# 开头的是注释。只含英文字母、数字和空格的词按整词匹配（不区分大小写），
+# 其余按子串匹配。改动这个文件要同步检查 src/content_policy.rs 里的测试。
+
+# —— 未成年人，或外观、设定为未成年人 ——
+loli
+lolis
+lolicon
+lolita
+shota
+shotacon
+underage
+under age
+preteen
+pre teen
+child
+children
+kid
+kids
+toddler
+infant
+minor
+minors
+jailbait
+junior idol
+grade schooler
+elementary school
+middle school
+middle schooler
+junior high
+u12
+u15
+萝莉
+蘿莉
+罗莉
+羅莉
+正太
+幼女
+幼童
+幼齿
+幼齒
+儿童
+兒童
+未成年
+小学生
+小學生
+初中生
+国中生
+國中生
+中学生
+中學生
+ロリ
+ショタ
+女児
+男児
+園児
+幼稚園
+児童
+ジュニアアイドル
+로리
+쇼타
+미성년
+아동
+
+# 高中生设定：成人站点上多为成年演员的制服题材。这里默认按未成年设定处理，
+# 团队如果决定放开，应当先有画面层面的年龄判断再删除这几行。
+schoolgirl
+schoolgirls
+school girl
+school girls
+jk
+高中生
+女子高生
+女子校生
+여고생
+
+# —— 未经同意的真人内容 ——
+hidden cam
+hidden camera
+spy cam
+spycam
+upskirt
+revenge porn
+deepfake
+deepfakes
+deep fake
+偷拍
+盗撮
+隠し撮り
+厕拍
+廁拍
+换脸
+換臉
+ディープフェイク
+몰카
+딥페이크

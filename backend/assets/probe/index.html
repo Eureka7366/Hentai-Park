@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light dark">
+<title>直连检查</title>
+<link rel="stylesheet" href="/probe/probe.css">
+</head>
+<body data-state="loading">
+<main>
+  <header class="head">
+    <p class="eyebrow">新源准入</p>
+    <h1>直连检查</h1>
+    <p id="subtitle" class="lead">正在读取检查内容…</p>
+  </header>
+
+  <section id="intro" class="card" hidden>
+    <dl class="facts">
+      <div><dt>源</dt><dd id="fact-source">—</dd></div>
+      <div><dt>本机类别</dt><dd id="fact-device">—</dd></div>
+      <div><dt>样本</dt><dd id="fact-samples">—</dd></div>
+      <div><dt>链接有效期至</dt><dd id="fact-expires">—</dd></div>
+    </dl>
+    <p class="note">本页会让这台设备的浏览器直接向源站取封面和一小段正片，看能不能不经过我们的服务器就播放。过程中不会下载完整的视频，建议在 Wi-Fi 下进行。</p>
+    <div class="actions">
+      <button id="start" type="button" class="primary">开始检查</button>
+    </div>
+  </section>
+
+  <section id="progress" class="card" hidden>
+    <div class="bar" role="progressbar" aria-label="检查进度" aria-valuemin="0" aria-valuenow="0" aria-valuemax="1">
+      <span id="bar-fill"></span>
+    </div>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <ol id="samples" class="samples"></ol>
+  </section>
+
+  <section id="embed" class="card" hidden>
+    <h2>嵌入页确认 <span id="embed-count" class="count"></span></h2>
+    <p class="note">下面是源站自己的播放页，按正式环境的限制打开（它不能跳走整个页面，也不能弹窗）。请点一下播放，看视频能不能正常放出来。</p>
+    <div id="embed-frame" class="frame"></div>
+    <p id="embed-host" class="host"></p>
+    <div class="actions">
+      <button id="embed-yes" type="button" class="primary">能播放</button>
+      <button id="embed-no" type="button">不能播放</button>
+      <button id="embed-skip" type="button" class="quiet">跳过</button>
+    </div>
+  </section>
+
+  <section id="done" class="card" hidden>
+    <h2 id="done-title">检查完成</h2>
+    <p id="done-text" class="lead"></p>
+    <div class="actions">
+      <button id="retry" type="button" hidden>重新提交</button>
+    </div>
+  </section>
+
+  <section id="failure" class="card" hidden>
+    <h2>打不开这次检查</h2>
+    <p id="failure-text" class="lead"></p>
+  </section>
+</main>
+<script src="/probe/probe.js" defer></script>
+</body>
+</html>
