@@ -22,6 +22,8 @@ pub struct Config {
     pub sources_dir: PathBuf,
     /// 运行时垫片文件。
     pub polyfills: PathBuf,
+    /// 标签词包目录（仓库的 `assets/tag_translations`）。目录不存在时只用内置的别名表。
+    pub tag_packs_dir: PathBuf,
     pub admin_token: Option<String>,
     /// 插件访问源站用的上游代理。只影响后台取列表和地址，不影响用户的浏览器。
     pub proxy: Option<Url>,
@@ -86,6 +88,10 @@ impl Config {
         let polyfills = PathBuf::from(
             get("PARK_BACKEND_POLYFILLS").ok_or(ConfigError::Missing("PARK_BACKEND_POLYFILLS"))?,
         );
+        let tag_packs_dir = PathBuf::from(
+            get("PARK_BACKEND_TAG_PACKS_DIR")
+                .unwrap_or_else(|| "../assets/tag_translations".to_owned()),
+        );
         let admin_token = get("PARK_BACKEND_ADMIN_TOKEN");
         if admin_token
             .as_ref()
@@ -127,6 +133,7 @@ impl Config {
             data_dir,
             sources_dir,
             polyfills,
+            tag_packs_dir,
             admin_token,
             proxy,
             adult_confirmed: flag("PARK_BACKEND_ADULT_CONFIRMED")?,

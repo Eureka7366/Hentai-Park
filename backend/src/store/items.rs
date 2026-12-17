@@ -20,6 +20,13 @@ pub struct NewItem {
     pub language: String,
     pub source_tags: Vec<String>,
     pub authors: Vec<String>,
+    /// 归一后的标签。
+    pub tags: Vec<String>,
+    pub orientation: String,
+    pub region: String,
+    pub skin: String,
+    /// 这次是从热门榜读到的话，它在榜上的名次（1 起）。
+    pub hot_rank: Option<i32>,
 }
 
 #[derive(Clone, Debug, sqlx::FromRow, Serialize)]
@@ -39,6 +46,16 @@ pub struct ItemRow {
     pub source_tags: Json<Vec<String>>,
     #[serde(serialize_with = "super::inner")]
     pub authors: Json<Vec<String>>,
+    pub tags: Vec<String>,
+    pub orientation: String,
+    pub region: String,
+    pub skin: String,
+    pub facet_source: String,
+    pub hot_rank: Option<i32>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub hot_seen_at: Option<OffsetDateTime>,
+    #[serde(skip)]
+    pub shuffle: f32,
     #[serde(with = "time::serde::rfc3339")]
     pub first_seen_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -66,8 +83,12 @@ pub async fn upsert(
         let inserted: bool = sqlx::query_scalar(
             "insert into items
                  (source_key, source_item_id, media_kind, category, title, subtitle, cover_url,
-                  cover_aspect, duration_seconds, language, source_tags, authors)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                  cover_aspect, duration_seconds, language, source_tags, authors,
+                  tags, orientation, region, skin, facet_source, hot_rank, hot_seen_at)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                     $13, $14, $15, $16,
+                     case when $15 <> '' or $16 <> '' then 'rule' else '' end,
+                     $17, case when $17::integer is null then null else now() end)
              on conflict (source_key, source_item_id) do update set
                  media_kind = excluded.media_kind,
                  category = excluded.category,
@@ -79,6 +100,18 @@ pub async fn upsert(
                  language = excluded.language,
                  source_tags = excluded.source_tags,
                  authors = excluded.authors,
+                 tags = excluded.tags,
+                 orientation = excluded.orientation,
+                 -- 封面模型给过的结论不让规则盖掉。
+                 region = case when items.facet_source = 'model' then items.region
+                               else excluded.region end,
+                 skin = case when items.facet_source = 'model' then items.skin
+                             else excluded.skin end,
+                 facet_source = case when items.facet_source = 'model' then 'model'
+                                     else excluded.facet_source end,
+                 -- 不是从热门榜读到的，就保留原来的名次。
+                 hot_rank = coalesce(excluded.hot_rank, items.hot_rank),
+                 hot_seen_at = coalesce(excluded.hot_seen_at, items.hot_seen_at),
                  last_seen_at = now()
              returning (xmax = 0)",
         )
@@ -94,6 +127,11 @@ pub async fn upsert(
         .bind(&item.language)
         .bind(Json(&item.source_tags))
         .bind(Json(&item.authors))
+        .bind(&item.tags)
+        .bind(&item.orientation)
+        .bind(&item.region)
+        .bind(&item.skin)
+        .bind(item.hot_rank)
         .fetch_one(&mut *tx)
         .await?;
         added += usize::from(inserted);
@@ -256,6 +294,21 @@ pub async fn purge_crawl_log(pool: &PgPool, days: i32) -> Result<u64, sqlx::Erro
                select 1 from crawl_runs newer
                where newer.source_key = old.source_key
                  and (newer.finished_at, newer.id) > (old.finished_at, old.id))",
+    )
+    .bind(days)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+/// 热门榜名次的有效期：这么久没再上榜，名次作废。
+pub const HOT_RANK_DAYS: i32 = 7;
+
+/// 清掉过期的热门榜名次。
+pub async fn expire_hot_ranks(pool: &PgPool, days: i32) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "update items set hot_rank = null, hot_seen_at = null
+         where hot_rank is not null and hot_seen_at < now() - make_interval(days => $1)",
     )
     .bind(days)
     .execute(pool)

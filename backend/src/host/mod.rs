@@ -90,6 +90,7 @@ pub struct SourceDescriptor {
     pub can_web_video: bool,
     pub can_chapter: bool,
     pub can_resolve_image: bool,
+    pub can_text_chapter: bool,
     /// 插件声明的图片请求头的名字。只记名字：它说明封面和图片可能需要来路。
     pub image_header_names: Vec<String>,
 }
@@ -133,6 +134,7 @@ impl SourceDescriptor {
             can_web_video: can("webVideo"),
             can_chapter: can("chapter"),
             can_resolve_image: can("resolveImage"),
+            can_text_chapter: can("textChapter"),
             image_header_names: manifest["imageHeaders"]
                 .as_object()
                 .map(|headers| headers.keys().cloned().collect())
@@ -186,6 +188,55 @@ impl SourceDescriptor {
             })
             .or_else(|| self.feeds.first().map(String::as_str))
     }
+
+    /// 源站的热门榜入口：排行、热门、趋势，其次是编辑推荐。没有就返回 `None`。
+    pub fn hot_feed(&self) -> Option<&str> {
+        HOT_FEEDS.into_iter().find_map(|wanted| {
+            self.feeds
+                .iter()
+                .find(|feed| feed.eq_ignore_ascii_case(wanted))
+                .map(String::as_str)
+        })
+    }
+
+    /// 源站的最新入口，用来持续补充目录。没有就返回 `None`。
+    pub fn latest_feed(&self) -> Option<&str> {
+        LATEST_FEEDS.into_iter().find_map(|wanted| {
+            self.feeds
+                .iter()
+                .find(|feed| feed.eq_ignore_ascii_case(wanted))
+                .map(String::as_str)
+        })
+    }
+}
+
+/// 算作热门榜的入口名，按优先顺序。
+const HOT_FEEDS: [&str; 16] = [
+    "rank",
+    "ranking",
+    "toplist",
+    "top",
+    "popular",
+    "hot",
+    "trending",
+    "weekly",
+    "week",
+    "monthly",
+    "month",
+    "mostviewed",
+    "best",
+    "promote",
+    "recommend",
+    "featured",
+];
+const LATEST_FEEDS: [&str; 6] = ["latest", "new", "newest", "recent", "update", "updates"];
+
+/// 一个入口名是不是热门榜。
+pub fn is_hot_feed(feed: &str) -> bool {
+    HOT_FEEDS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(feed))
+        || feed.eq_ignore_ascii_case("recommended")
 }
 
 /// 把运行时返回的 `{ok, value}` / `{ok, error}` 拆开。
@@ -243,6 +294,21 @@ mod tests {
         assert_eq!(source.crawl_feed(), Some("new"));
         source.feeds.clear();
         assert_eq!(source.crawl_feed(), None);
+    }
+
+    #[test]
+    fn finds_hot_and_latest_feeds() {
+        let mut source = SourceDescriptor::from_manifest(&manifest(), "").unwrap();
+        assert_eq!(source.hot_feed(), Some("Hot"));
+        assert_eq!(source.latest_feed(), Some("latest"));
+        source.feeds = vec!["recommend".into(), "Ranking".into(), "new".into()];
+        // 真正的榜单排在编辑推荐前面。
+        assert_eq!(source.hot_feed(), Some("Ranking"));
+        assert_eq!(source.latest_feed(), Some("new"));
+        source.feeds = vec!["category".into()];
+        assert_eq!(source.hot_feed(), None);
+        assert_eq!(source.latest_feed(), None);
+        assert!(is_hot_feed("POPULAR") && is_hot_feed("recommended") && !is_hot_feed("latest"));
     }
 
     #[test]

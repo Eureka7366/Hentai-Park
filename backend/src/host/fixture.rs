@@ -38,6 +38,9 @@ struct FixtureSource {
     /// 列表第一页返回的作品。
     #[serde(default)]
     items: Vec<Value>,
+    /// 某个列表入口单独返回的作品，以入口名为键；没有列出的入口返回 `items`。
+    #[serde(default)]
+    feed_items: Map<String, Value>,
     /// 以下各项都以作品编号为键。
     #[serde(default)]
     details: Map<String, Value>,
@@ -47,6 +50,9 @@ struct FixtureSource {
     chapters: Map<String, Value>,
     #[serde(default)]
     web_videos: Map<String, Value>,
+    /// 小说正文，以“作品编号”或“作品编号:章节编号”为键。
+    #[serde(default)]
+    text_chapters: Map<String, Value>,
     /// 以“方法:作品编号”为键的错误，值为 `{code, message}`。
     #[serde(default)]
     errors: Map<String, Value>,
@@ -177,6 +183,7 @@ fn entry(source: FixtureSource) -> Entry {
         can_web_video: !source.web_videos.is_empty(),
         can_chapter: !source.chapters.is_empty(),
         can_resolve_image: false,
+        can_text_chapter: !source.text_chapters.is_empty(),
         image_header_names: source.image_headers.clone(),
     };
     Entry { descriptor, source }
@@ -238,10 +245,13 @@ impl SourceHost for FixtureHost {
                     .get(1)
                     .and_then(|options| options["page"].as_u64())
                     .unwrap_or(1);
-                let items = if page <= 1 {
-                    source.items.clone()
-                } else {
+                let items = if page > 1 {
                     Vec::new()
+                } else {
+                    match source.feed_items.get(&id).and_then(Value::as_array) {
+                        Some(items) => items.clone(),
+                        None => source.items.clone(),
+                    }
                 };
                 Ok(json!({"items": items, "hasNext": false}))
             }
@@ -260,6 +270,15 @@ impl SourceHost for FixtureHost {
             "videos" => source.videos.get(&id).cloned().ok_or_else(unsupported),
             "chapter" => source.chapters.get(&id).cloned().ok_or_else(unsupported),
             "webVideo" => source.web_videos.get(&id).cloned().ok_or_else(unsupported),
+            "textChapter" => {
+                let chapter = args.get(1).map(id_of).unwrap_or_default();
+                source
+                    .text_chapters
+                    .get(&format!("{id}:{chapter}"))
+                    .or_else(|| source.text_chapters.get(&id))
+                    .cloned()
+                    .ok_or_else(unsupported)
+            }
             _ => Err(unsupported()),
         }
     }

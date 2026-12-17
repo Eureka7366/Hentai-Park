@@ -14,8 +14,10 @@ pub mod jobs;
 pub mod model;
 pub mod play;
 pub mod probe;
+pub mod recommend;
 pub mod state;
 pub mod store;
+pub mod tags;
 #[cfg(feature = "demo")]
 pub mod testing;
 pub mod urlpolicy;

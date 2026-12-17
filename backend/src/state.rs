@@ -18,6 +18,7 @@ use crate::{
     content_policy::ContentPolicy,
     egress::EgressGate,
     host::{HostError, SourceHost},
+    tags::TagBook,
     urlpolicy::MediaUrlPolicy,
 };
 
@@ -54,6 +55,7 @@ pub struct Inner {
     pub gate: Arc<EgressGate>,
     pub url_policy: MediaUrlPolicy,
     pub content_policy: ContentPolicy,
+    pub tags: TagBook,
     pub settings: Settings,
     admin_token_sha256: Option<[u8; 32]>,
     host_permits: Semaphore,
@@ -79,12 +81,32 @@ impl AppState {
         admin_token: Option<&str>,
         settings: Settings,
     ) -> Self {
+        Self::with_tags(
+            db,
+            host,
+            url_policy,
+            admin_token,
+            settings,
+            TagBook::builtin(),
+        )
+    }
+
+    /// 同 [`AppState::new`]，另外带上读好的标签词包。
+    pub fn with_tags(
+        db: PgPool,
+        host: Arc<dyn SourceHost>,
+        url_policy: MediaUrlPolicy,
+        admin_token: Option<&str>,
+        settings: Settings,
+        tags: TagBook,
+    ) -> Self {
         Self(Arc::new(Inner {
             db,
             host,
             gate: EgressGate::new(),
             url_policy,
             content_policy: ContentPolicy::builtin(),
+            tags,
             admin_token_sha256: admin_token
                 .filter(|token| !token.is_empty())
                 .map(|token| Sha256::digest(token.as_bytes()).into()),

@@ -14,6 +14,7 @@ use crate::{
         self,
         items::{CrawlRecord, NewItem},
     },
+    tags::{orientation, TagBook},
     urlpolicy::MediaUrlPolicy,
 };
 
@@ -37,8 +38,16 @@ pub enum CrawlError {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct CrawlOutcome {
+    /// 首选入口。
     pub feed: String,
+    /// 实际读到内容的全部入口，按读的顺序。
+    pub feeds: Vec<String>,
+    /// 读取失败的次要入口。
+    pub failed_feeds: Vec<String>,
+    /// 首选入口读了几页。
     pub pages: u32,
+    /// 这次从热门榜记下名次的条数。
+    pub ranked: usize,
     /// 列表里读到的条数。
     pub seen: usize,
     /// 其中新入库的条数。
@@ -60,7 +69,41 @@ pub enum Mapped {
     Skipped,
 }
 
-/// 抓取一个源的前几页。
+/// 一次抓取要读的一个列表入口。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedPlan {
+    pub feed: String,
+    /// 这个入口是源站的热门榜：读到的顺序记为名次。
+    pub hot: bool,
+    pub pages: u32,
+}
+
+/// 一个源要读哪些入口：首选入口（与仓库一致）、热门榜、最新。同一个入口只读一次。
+/// 热门榜只取前两页：推荐要的是榜首那些，不是整张榜。
+pub fn plan(source: &SourceDescriptor, pages: u32) -> Vec<FeedPlan> {
+    let pages = pages.clamp(1, MAX_PAGES);
+    let hot = source.hot_feed();
+    let mut plans: Vec<FeedPlan> = Vec::new();
+    let candidates = [
+        source.crawl_feed().map(|feed| (feed, pages)),
+        hot.map(|feed| (feed, pages.min(2))),
+        source.latest_feed().map(|feed| (feed, pages)),
+    ];
+    for (feed, pages) in candidates.into_iter().flatten() {
+        if plans.iter().any(|plan| plan.feed == feed) {
+            continue;
+        }
+        plans.push(FeedPlan {
+            feed: feed.to_owned(),
+            hot: hot == Some(feed),
+            pages,
+        });
+    }
+    plans
+}
+
+/// 抓取一个源：按 [`plan`] 逐个入口读前几页。首选入口失败算整次失败；
+/// 其余入口失败只记录，不影响已经读到的内容。
 pub async fn crawl_source(
     state: &AppState,
     key: &str,
@@ -82,17 +125,41 @@ pub async fn crawl_source(
         .into_iter()
         .find(|source| source.key == key)
         .ok_or(CrawlError::UnknownSource)?;
-    let feed = descriptor
-        .crawl_feed()
-        .ok_or(CrawlError::NoFeed)?
-        .to_owned();
-
+    let plans = plan(&descriptor, pages);
+    let Some(primary) = plans.first() else {
+        return Err(CrawlError::NoFeed);
+    };
     let mut outcome = CrawlOutcome {
-        feed: feed.clone(),
+        feed: primary.feed.clone(),
         ..CrawlOutcome::default()
     };
+    for (index, plan) in plans.iter().enumerate() {
+        match crawl_feed(state, &descriptor, plan, &mut outcome).await {
+            Ok(()) => outcome.feeds.push(plan.feed.clone()),
+            Err(CrawlError::Host(error)) if index > 0 => {
+                tracing::warn!(source = %key, feed = %plan.feed, %error, "一个次要入口抓取失败");
+                outcome.failed_feeds.push(plan.feed.clone());
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(outcome)
+}
+
+/// 读一个入口的前几页并入库。首选入口的页数记进 `outcome.pages`。
+async fn crawl_feed(
+    state: &AppState,
+    descriptor: &SourceDescriptor,
+    plan: &FeedPlan,
+    outcome: &mut CrawlOutcome,
+) -> Result<(), CrawlError> {
+    let key = descriptor.key.as_str();
+    let feed = plan.feed.as_str();
+    let primary = outcome.feed == plan.feed;
     let mut cursor: Option<String> = None;
-    for page in 1..=pages.clamp(1, MAX_PAGES) {
+    // 热门榜上的名次：按源站给的原始顺序数，被丢弃的条目也占名次。
+    let mut rank: i32 = 0;
+    for page in 1..=plan.pages {
         let started_at = OffsetDateTime::now_utc();
         let mut options = json!({"page": page, "options": {}});
         if let Some(cursor) = &cursor {
@@ -100,7 +167,7 @@ pub async fn crawl_source(
         }
         let timeout = state.settings.host_timeout;
         let source_key = key.to_owned();
-        let feed_key = feed.clone();
+        let feed_key = feed.to_owned();
         let reply = state
             .host_call(move |host| {
                 host.invoke(&source_key, "feed", &[json!(feed_key), options], timeout)
@@ -113,7 +180,7 @@ pub async fn crawl_source(
                     &state.db,
                     &CrawlRecord {
                         source_key: key,
-                        feed_key: &feed,
+                        feed_key: feed,
                         page: page as i32,
                         ok: false,
                         seen: 0,
@@ -133,8 +200,18 @@ pub async fn crawl_source(
         let mut keep = Vec::new();
         let (mut filtered, mut skipped) = (0, 0);
         for value in &raw {
-            match map_item(&descriptor, value, &state.url_policy, &state.content_policy) {
-                Mapped::Keep(item) => keep.push(item),
+            rank += 1;
+            match map_item(
+                descriptor,
+                value,
+                &state.url_policy,
+                &state.content_policy,
+                &state.tags,
+            ) {
+                Mapped::Keep(mut item) => {
+                    item.hot_rank = plan.hot.then_some(rank);
+                    keep.push(item);
+                }
                 Mapped::Filtered => filtered += 1,
                 Mapped::Skipped => skipped += 1,
             }
@@ -144,7 +221,7 @@ pub async fn crawl_source(
             &state.db,
             &CrawlRecord {
                 source_key: key,
-                feed_key: &feed,
+                feed_key: feed,
                 page: page as i32,
                 ok: true,
                 seen: raw.len() as i32,
@@ -156,7 +233,12 @@ pub async fn crawl_source(
             },
         )
         .await?;
-        outcome.pages = page;
+        if primary {
+            outcome.pages = page;
+        }
+        if plan.hot {
+            outcome.ranked += keep.len();
+        }
         outcome.seen += raw.len();
         outcome.added += added;
         outcome.filtered += filtered;
@@ -167,7 +249,7 @@ pub async fn crawl_source(
             break;
         }
     }
-    Ok(outcome)
+    Ok(())
 }
 
 /// 列表方法返回 `{items}` 或 `{sections: [{items}]}`，这里摊平成一个序列。
@@ -194,6 +276,7 @@ pub fn map_item(
     value: &Value,
     url_policy: &MediaUrlPolicy,
     content_policy: &ContentPolicy,
+    tag_book: &TagBook,
 ) -> Mapped {
     let text = |name: &str| value[name].as_str().map(str::trim).unwrap_or_default();
     let id = match &value["id"] {
@@ -228,6 +311,12 @@ pub fn map_item(
     if content_policy.blocked_term(checked).is_some() {
         return Mapped::Filtered;
     }
+    let cover_aspect = value["coverAspect"]
+        .as_f64()
+        .filter(|aspect| (0.2..=5.0).contains(aspect))
+        .map(|aspect| aspect as f32);
+    let tags = tag_book.normalize_all(&source.key, media_kind, &source_tags);
+    let facets = tag_book.facets(&source.category, title, &source_tags, &tags);
     Mapped::Keep(NewItem {
         source_item_id: id,
         media_kind: media_kind.to_owned(),
@@ -238,10 +327,12 @@ pub fn map_item(
             .check(text("cover"))
             .map(String::from)
             .unwrap_or_default(),
-        cover_aspect: value["coverAspect"]
-            .as_f64()
-            .filter(|aspect| (0.2..=5.0).contains(aspect))
-            .map(|aspect| aspect as f32),
+        cover_aspect,
+        orientation: orientation(cover_aspect).to_owned(),
+        region: facets.region.to_owned(),
+        skin: facets.skin.to_owned(),
+        hot_rank: None,
+        tags,
         duration_seconds: duration_seconds(&value["duration"]),
         language: truncate(text("language"), 16),
         source_tags,
@@ -326,6 +417,7 @@ mod tests {
             &value,
             &MediaUrlPolicy::strict(),
             &ContentPolicy::builtin(),
+            &TagBook::builtin(),
         )
     }
 
@@ -348,6 +440,36 @@ mod tests {
         assert_eq!(item.duration_seconds, Some(3723));
         assert_eq!(item.source_tags, ["黑丝", "Cosplay"]);
         assert_eq!(item.authors, ["作者甲"]);
+        assert_eq!(item.tags, ["丝袜", "角色扮演"]);
+        assert_eq!(item.orientation, "landscape");
+        assert_eq!(item.hot_rank, None);
+    }
+
+    #[test]
+    fn plans_the_primary_hot_and_latest_feeds_once_each() {
+        let mut source = source();
+        source.feeds = vec!["latest".into(), "hot".into(), "category".into()];
+        source.default_feed = "latest".into();
+        let feeds = |source: &SourceDescriptor, pages| {
+            plan(source, pages)
+                .into_iter()
+                .map(|plan| (plan.feed, plan.hot, plan.pages))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            feeds(&source, 5),
+            [("latest".to_owned(), false, 5), ("hot".to_owned(), true, 2)]
+        );
+        // 首选入口本身就是热门榜时只读一次，并记名次。
+        source.default_feed.clear();
+        assert_eq!(
+            feeds(&source, 1),
+            [("hot".to_owned(), true, 1), ("latest".to_owned(), false, 1)]
+        );
+        source.feeds = vec!["category".into()];
+        assert_eq!(feeds(&source, 9), [("category".to_owned(), false, 5)]);
+        source.feeds.clear();
+        assert!(plan(&source, 1).is_empty());
     }
 
     #[test]

@@ -19,6 +19,7 @@ use park_backend::{
     },
     http, jobs,
     state::{AppState, Settings},
+    tags::TagBook,
     urlpolicy::MediaUrlPolicy,
 };
 use tokio_util::sync::CancellationToken;
@@ -144,7 +145,21 @@ async fn run() -> Result<(), String> {
     let catalog = Arc::new(catalog);
     let host: Arc<dyn SourceHost> = catalog.clone();
 
-    let state = AppState::new(
+    let mut tag_book = TagBook::builtin();
+    match tag_book.load_packs(&config.tag_packs_dir) {
+        Ok(entries) => tracing::info!(
+            packs = tag_book.pack_count(),
+            entries,
+            dir = %config.tag_packs_dir.display(),
+            "标签词包已读入"
+        ),
+        Err(error) => tracing::warn!(
+            %error,
+            dir = %config.tag_packs_dir.display(),
+            "读标签词包失败，只用内置的别名表"
+        ),
+    }
+    let state = AppState::with_tags(
         pool.clone(),
         host,
         MediaUrlPolicy::strict(),
@@ -153,6 +168,7 @@ async fn run() -> Result<(), String> {
             host_concurrency: config.host_concurrency,
             ..Settings::default()
         },
+        tag_book,
     );
     jobs::sync_sources(&state)
         .await

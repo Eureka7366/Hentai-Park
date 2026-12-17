@@ -93,6 +93,11 @@ pub async fn purge_round(state: &AppState) {
         Ok(rows) => tracing::debug!(rows, "清理了过期的播放地址"),
         Err(error) => tracing::warn!(%error, "清理过期的播放地址失败"),
     }
+    match store::items::expire_hot_ranks(&state.db, store::items::HOT_RANK_DAYS).await {
+        Ok(0) => {}
+        Ok(rows) => tracing::debug!(rows, "清掉了过期的热门榜名次"),
+        Err(error) => tracing::warn!(%error, "清理热门榜名次失败"),
+    }
     match store::items::purge_crawl_log(&state.db, store::items::CRAWL_LOG_DAYS).await {
         Ok(0) => {}
         Ok(rows) => tracing::debug!(rows, "清理了过期的抓取记录"),

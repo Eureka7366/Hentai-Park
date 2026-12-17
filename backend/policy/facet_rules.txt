@@ -1,0 +1,16 @@
+# 地域和肤色的规则：从源站给的标签（原文和归一后的）里认。
+# 每行：维度 取值 = 词 | 词 ...
+# 英文词按整个标签比较；其余按标签比较，并在标题里按子串找（只对标了 * 的词）。
+# 这里得不出结论的作品留空，第三期由封面模型补。
+
+region jp = japanese | japan | jav | 日本 | 日本人 | 日系 | *日本 | *日韩 | uncensored jav
+region cn = chinese | china | 国产 | 國產 | 中国 | 华人 | 華人 | 台湾 | 台灣 | taiwan | taiwanese | hong kong | 香港 | *国产 | *國產 | 麻豆 | *麻豆 | 国产自拍
+region kr = korean | korea | 韩国 | 韓國 | *韩国 | *韓國 | kbj | 韩国主播
+region sea = thai | thailand | vietnamese | vietnam | filipina | pinay | indonesian | malaysian | 泰国 | 越南 | 东南亚 | *东南亚 | *泰国
+region western = european | american | russian | german | french | british | czech | 欧美 | 歐美 | *欧美 | *歐美 | 白人 | caucasian | western
+region latin = latina | latin | brazilian | colombian | mexican | 拉丁 | 拉美 | *拉丁
+region other = indian | desi | arab | 印度 | 阿拉伯 | african | 非洲
+
+skin fair = pale | fair skin | pale skin | 白皙 | 美白 | 白肌 | 色白
+skin tan = tan | tanned | tanlines | tan lines | 日焼け | 晒痕 | 小麦色 | 褐色 | 褐肤 | 黑皮 | dark skin | gyaru | ギャル | 辣妹
+skin dark = ebony | black | black girl | 黑人 | 黑珍珠
