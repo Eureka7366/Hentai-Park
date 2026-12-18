@@ -38,6 +38,12 @@ pub struct Settings {
     pub probe_items: usize,
     /// 分类和常见标签的目录在内存里放多久。
     pub catalog_ttl: Duration,
+    /// 封面小图存放的目录；`None` 表示不做小图。
+    pub thumbs_dir: Option<std::path::PathBuf>,
+    /// 是给所有作品都存小图，还是只给浏览器取不到封面的源存。
+    pub thumbs_all: bool,
+    /// 封面小图总共最多占多少磁盘。
+    pub thumbs_max_bytes: u64,
 }
 
 impl Default for Settings {
@@ -49,6 +55,9 @@ impl Default for Settings {
             host_concurrency: 4,
             probe_items: 3,
             catalog_ttl: Duration::from_secs(300),
+            thumbs_dir: None,
+            thumbs_all: false,
+            thumbs_max_bytes: 2 * 1024 * 1024 * 1024,
         }
     }
 }

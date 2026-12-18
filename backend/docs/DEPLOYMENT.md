@@ -46,7 +46,7 @@ docker compose -f backend/deploy/compose.yaml ps
 | `PARK_BACKEND_POLYFILLS` | 必填，镜像里已设置 | 插件运行时垫片文件的路径 |
 | `PARK_BACKEND_ADMIN_TOKEN` | 不设置 | 管理口令，至少 24 个字符。不设置时管理接口和监控指标表现为不存在，新源无法准入 |
 | `PARK_BACKEND_LISTEN` | `127.0.0.1:8787`，镜像里是 `0.0.0.0:8787` | 监听的地址和端口 |
-| `PARK_BACKEND_DATA_DIR` | `data`，镜像里是 `/data` | 插件运行时的数据目录 |
+| `PARK_BACKEND_DATA_DIR` | `data`，镜像里是 `/data` | 插件运行时的数据目录；封面小图在它下面的 `thumbs/` |
 | `PARK_BACKEND_SOURCES_DIR` | `../assets/sources`，镜像里是 `/opt/park/sources` | 插件包目录 |
 | `PARK_BACKEND_WEB_DIR` | 不设置，镜像里是 `/opt/park/web` | 前端页面的构建产物目录（`backend/web/dist`）。不设置时后台只有接口，没有界面 |
 | `PARK_BACKEND_TAG_PACKS_DIR` | `../assets/tag_translations`，镜像里是 `/opt/park/tag_translations` | 标签词包目录，用来把源站标签归一成中文。目录不存在时只用内置的别名表 |
@@ -55,6 +55,9 @@ docker compose -f backend/deploy/compose.yaml ps
 | `PARK_BACKEND_CRAWL_INTERVAL_SECS` | `1800` | 两轮定时抓取的间隔秒数。`0` 为关闭，最短 300，最长 7 天 |
 | `PARK_BACKEND_CRAWL_PAGES` | `1` | 定时抓取每个源翻几页，1 到 5 |
 | `PARK_BACKEND_HOST_CONCURRENCY` | `4` | 同时进行的插件调用数，1 到 32。它决定后台同时向源站发起多少个请求 |
+| `PARK_BACKEND_THUMBS_PER_ROUND` | `200` | 每轮定时抓取之后最多做几张封面小图，0 到 5000；0 表示不自动做（已有的照常发） |
+| `PARK_BACKEND_THUMBS_MAX_MB` | `2048` | 封面小图最多占多少磁盘（MiB），到了就不再做新的 |
+| `PARK_BACKEND_THUMBS_ALL` | `0` | `0`：只给浏览器取不到封面的源存小图，其余封面由浏览器直接向源站取。`1`：所有作品的封面都存一份、都由后台发，列表的图片流量会全部落在后台上（一屏 30 格约 1 MiB，浏览器会长期缓存） |
 | `PARK_BACKEND_DB_CONNECTIONS` | `10` | 数据库连接池的大小，1 到 200 |
 | `PARK_BACKEND_LOG` | `info` | 日志级别：`error`、`warn`、`info`、`debug` |
 | `PARK_BACKEND_LOG_FORMAT` | 文本，镜像里是 `json` | 设为 `json` 时每行一条 JSON |
@@ -184,7 +187,7 @@ gunzip -c park-backup.sql.gz | docker compose -f backend/deploy/compose.yaml exe
 docker compose -f backend/deploy/compose.yaml start backend
 ```
 
-**运行时数据目录**（`backend-data` 卷）里是插件运行时的登记表，以及后台访问各站点时积累的匿名会话。它不需要备份：丢失后启动时会重建，代价只是各站点的会话要重新建立。
+**运行时数据目录**（`backend-data` 卷）里是插件运行时的登记表、后台访问各站点时积累的匿名会话，以及封面小图（`thumbs/`，一张平均二三十 KiB，默认最多占 2 GiB）。它不需要备份：丢失后启动时会重建，代价是各站点的会话要重新建立、小图要重新做。但如果数据库是从备份恢复的而小图目录是空的，数据库里“已有小图”的记录就对不上文件，恢复后执行一次 `update items set thumb_state = '', thumb_bytes = 0;`，小图会在之后的抓取轮次里补回来。
 
 备份文件和运行时数据目录里有源站地址与会话信息，按私密数据保管，不要放进仓库或公开的位置。
 

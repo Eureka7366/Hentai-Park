@@ -242,6 +242,8 @@ fn sample_kind(part: Part) -> SampleKind {
         Part::Video => SampleKind::Video,
         Part::Audio => SampleKind::Audio,
         Part::Image => SampleKind::Image,
+        // 正文不在浏览器里检查：没有对应的样本，调用方不会拿它来分类。
+        Part::Text => SampleKind::Page,
     }
 }
 

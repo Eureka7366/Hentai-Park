@@ -646,6 +646,31 @@ iframe {
   font-size: 13px;
 }
 
+.tile-cover-text {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+  border-radius: inherit;
+  color: var(--text);
+  text-align: center;
+}
+
+.tile-cover-text span {
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+}
+
 .badge {
   position: absolute;
   display: inline-flex;
@@ -1224,6 +1249,51 @@ iframe {
   border-color: rgb(255 255 255 / 40%);
   background: rgb(255 255 255 / 12%);
   color: #fff;
+}
+
+.text-reader {
+  width: 100%;
+  max-width: 680px;
+  min-height: 240px;
+  margin: 0 auto;
+  padding: 24px 20px 8px;
+  font-size: 18px;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+}
+
+.text-reader p {
+  margin: 0 0 1em;
+  text-indent: 2em;
+}
+
+.text-reader-title {
+  margin: 0 0 1.2em;
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+.text-reader .text-reader-note {
+  color: var(--muted);
+  font-size: 14px;
+  text-indent: 0;
+}
+
+.text-reader-note a {
+  margin-left: 8px;
+  color: inherit;
+}
+
+.text-reader-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
+  color: var(--muted);
+  font-size: 14px;
 }
 
 /* ---------- 搜索、收藏、设置 ---------- */

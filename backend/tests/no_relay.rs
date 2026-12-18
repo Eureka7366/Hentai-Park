@@ -59,6 +59,15 @@ const ROUTES: &[(&str, &str, EgressClass, Access)] = &[
         EgressClass::Json,
         Access::Public,
     ),
+    // 小说一章的正文：文字，后台取来存下再发。
+    (
+        "GET",
+        "/api/v1/items/{id}/text",
+        EgressClass::Json,
+        Access::Public,
+    ),
+    // 封面小图：后台重新压过的小 JPEG，整个后台只有这一条路由发图片。
+    ("GET", "/thumb/{id}", EgressClass::Thumbnail, Access::Public),
     (
         "POST",
         "/api/v1/items/lookup",
@@ -157,6 +166,12 @@ const ROUTES: &[(&str, &str, EgressClass, Access)] = &[
     ),
     (
         "POST",
+        "/api/v1/admin/sources/{key}/thumbnails",
+        EgressClass::Json,
+        Access::Admin,
+    ),
+    (
+        "POST",
         "/api/v1/admin/sources/{key}/probe-runs",
         EgressClass::Json,
         Access::Admin,
@@ -218,8 +233,12 @@ fn route_inventory_is_exactly_what_was_reviewed() {
                 "{method} {path}"
             );
         }
-        // 第一期后台不存也不发任何图片。
-        assert_ne!(*class, EgressClass::Thumbnail, "{method} {path}");
+        // 后台发图片的路由只有封面小图这一条。
+        assert_eq!(
+            *class == EgressClass::Thumbnail,
+            *path == "/thumb/{id}",
+            "{method} {path}"
+        );
         for word in [
             "proxy", "relay", "stream", "segment", "playlist", "m3u8", "download",
         ] {
@@ -969,6 +988,24 @@ fn source_code_has_no_way_to_forward_content() {
         .collect();
     assert_eq!(callers, BTreeSet::from(["src/probe/mod.rs"]));
     assert_eq!(park_backend::hls::MAX_PLAYLIST_BYTES, 2 * MIB);
+
+    //     另一个口子是 fetch_image（取封面原图，上限 5 MiB），调用它的只有做封面小图这一处。
+    //     取回来的东西必须解码成静态图片、重新压成小 JPEG 才会落盘；发出去的每张不超过 120 KiB。
+    //     用到图片解码库的也只有这一个文件。
+    let callers = |needle: &str| -> BTreeSet<&str> {
+        files
+            .iter()
+            .filter(|(name, _)| !name.starts_with("src/host/"))
+            .filter(|(_, text)| production(text).contains(needle))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    };
+    assert_eq!(callers(".fetch_image("), BTreeSet::from(["src/thumbs.rs"]));
+    assert_eq!(callers("image::"), BTreeSet::from(["src/thumbs.rs"]));
+    assert_eq!(park_backend::thumbs::MAX_SOURCE_BYTES, 5 * MIB);
+    assert_eq!(park_backend::thumbs::MAX_THUMB_BYTES, 120 * KIB);
+    const { assert!(park_backend::thumbs::MAX_THUMB_BYTES < EgressClass::Thumbnail.max_bytes()) };
+    const { assert!(park_backend::open::MAX_TEXT_BYTES < EgressClass::Json.max_bytes()) };
 
     // 四、接口层不直接碰插件运行时：它拿到的只有数据库里的地址和文字。
     for (name, text) in &files {

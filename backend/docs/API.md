@@ -48,6 +48,8 @@
 | GET | `/api/v1/items/{id}` | 公开 | `json` |
 | GET | `/api/v1/items/{id}/open` | 公开 | `json` |
 | GET | `/api/v1/items/{id}/pages` | 公开 | `json` |
+| GET | `/api/v1/items/{id}/text` | 公开 | `json` |
+| GET | `/thumb/{id}` | 公开 | `thumbnail` |
 | POST | `/api/v1/items/lookup` | 公开 | `json` |
 | POST | `/api/v1/recommend` | 公开 | `json` |
 | GET | `/api/v1/search` | 公开 | `json` |
@@ -264,12 +266,14 @@
 }
 ```
 
-`watch` 有五种形状：
+`watch` 有六种形状：
+
 
 | 形状 | 含义 |
 | --- | --- |
 | `{"way": "direct", "play_url", "report_url", "format", "qualities"}` | 视频或音声，能直接播。把 `play_url` 交给播放元素；`format` 是 `file`、`hls` 或 `null`（不知道） |
 | `{"way": "direct", "pages_url"}` | 图集或漫画，图片能直连。向 `pages_url` 取图片地址 |
+| `{"way": "direct", "text_url"}` | 小说。向 `text_url` 取正文；`episodes` 是章节目录 |
 | `{"way": "direct", "error"}` | 本应能直接播，但这次没取到地址。`error` 是给人看的原因 |
 | `{"way": "embed", "url"}` | 嵌入源站自己的播放器。`url` 来自源的嵌入页模板，没有模板时向插件现取 |
 | `{"way": "external", "url"}` | 只能去源站看。`url` 是作品页，取不到时是 `null` |
@@ -283,6 +287,24 @@
 ```
 
 图片需要先在源站一侧还原（打乱过的切片）才能看的作品，回 409 `not_displayable`：还原要读到图片内容，那就得经过后台，所以不做。需要逐张换取地址的源，一话最多换 40 张。
+
+### `GET /api/v1/items/{id}/text`
+
+小说一章的正文。参数：`client`，`chapter`（章节编号，不带是第一章）。正文由后台向源站取来并存下（三十天），之后大家共用。
+
+```json
+{"chapter": "c1", "title": "第一章", "paragraphs": ["第一段。", "第二段。"], "truncated": false}
+```
+
+`paragraphs` 是一段一段的纯文字，不含标记，前端按文字显示。一章超过 600 KiB 时只留前面的部分，`truncated` 为 `true`。
+
+错误：404（不是小说、看不到，或者这一章不能显示）；502 `no_text`（源站这次没给出正文）或 `upstream_failed`。
+
+### `GET /thumb/{id}`
+
+后台存的封面小图：JPEG，宽不超过 360 像素，不超过 120 KiB。没有参数；地址以作品卡片里的 `cover.url` 为准（带一个版本号，封面换了地址跟着变），回应带长期缓存。没有小图时是 404。
+
+卡片的 `cover.url` 有三种取值：源站的封面地址（这类浏览器能直连）；`/thumb/{id}?v=…`（取不到原封面而后台存了小图，或者后台设成了所有封面都存）；空字符串（没有封面的小说，前端显示文字封面）。
 
 ## 前端页面
 
@@ -635,6 +657,22 @@ Prometheus 文本格式的监控指标。
 `seen` 是列表里读到的条数，`added` 是其中新入库的，`filtered` 是被内容底线丢弃的，`skipped` 是类型不收或字段不全而跳过的。
 
 错误：404；409 `not_eligible`（不在收录范围内）或 `no_feed`（没有可用的列表入口）；502 `upstream_failed`（插件调用失败）。
+
+### `POST /api/v1/admin/sources/{key}/thumbnails`
+
+立即给这个源做一批封面小图，做完才返回。正文可以省略。
+
+```json
+{"limit": 50}
+```
+
+`limit` 是 1 到 500，默认 50。只处理还没有小图的作品；失败过的七天内不重试。回应：
+
+```json
+{"made": 12, "failed": 1, "disk_full": false}
+```
+
+`disk_full` 表示小图的磁盘用量到了上限，这一批提前停了。错误：409 `thumbnails_disabled`（这台后台没有配置小图目录）。平时不需要手动调用：每轮定时抓取之后会自动补。
 
 ### `POST /api/v1/admin/sources/{key}/probe-runs`
 

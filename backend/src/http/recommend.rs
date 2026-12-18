@@ -124,7 +124,7 @@ pub async fn recommend(
         .map(|pick| {
             let row = &rows[pick.index];
             let way = Way::parse(&row.way).unwrap_or(Way::Hidden);
-            let mut tile = tile(&row.item, way, &row.confidence);
+            let mut tile = tile(&state, &row.item, way, &row.confidence, row.cover_direct);
             tile["why"] = json!(pick.why);
             tile
         })
@@ -212,9 +212,11 @@ pub async fn search(
         .take(limit as usize)
         .map(|row| {
             tile(
+                &state,
                 &row.item,
                 Way::parse(&row.way).unwrap_or(Way::Hidden),
                 &row.confidence,
+                row.cover_direct,
             )
         })
         .collect();
@@ -353,9 +355,11 @@ pub async fn lookup(
         .filter_map(|id| rows.iter().find(|row| row.item.id == *id))
         .map(|row| {
             tile(
+                &state,
                 &row.item,
                 Way::parse(&row.way).unwrap_or(Way::Hidden),
                 &row.confidence,
+                row.cover_direct,
             )
         })
         .collect();

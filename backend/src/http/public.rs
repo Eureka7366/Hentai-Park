@@ -97,7 +97,7 @@ pub async fn feed(
         .iter()
         .map(|row| {
             let way = Way::parse(&row.way).unwrap_or(Way::Hidden);
-            tile(&row.item, way, &row.confidence)
+            tile(&state, &row.item, way, &row.confidence, row.cover_direct)
         })
         .collect();
     Ok(Json(json!({
@@ -121,7 +121,13 @@ pub async fn item(
 ) -> Result<Json<Value>, ApiError> {
     let class = client_class(params.client.as_deref(), &headers)?;
     let visible = visible_item(&state, id, class).await?;
-    let mut body = tile(&visible.item, visible.way, &visible.confidence);
+    let mut body = tile(
+        &state,
+        &visible.item,
+        visible.way,
+        &visible.confidence,
+        visible.cover_direct,
+    );
     if visible.way == Way::Embed {
         // 有地址模板的源可以直接给出嵌入页；靠插件现取的嵌入页在打开作品的流程里处理（第二期）。
         let url = visible.embed_template.as_deref().and_then(|template| {
@@ -132,8 +138,32 @@ pub async fn item(
     Ok(Json(body))
 }
 
-/// 列表里的一格。封面给的是源站地址，浏览器自己去取；能直接播的给出跳转入口。
-pub(super) fn tile(item: &ItemRow, way: Way, confidence: &str) -> Value {
+/// 封面地址：浏览器能直接向源站取的给源站地址；取不到、而后台存了小图的给小图地址；
+/// 都没有就是空（小说会显示文字封面）。设置成“全部存小图”时，有小图就用小图。
+pub(super) fn cover_url(state: &AppState, item: &ItemRow, cover_direct: bool) -> String {
+    let stored = item.thumb_state == "ready";
+    if stored && (state.settings.thumbs_all || !cover_direct) {
+        // 带上生成时间：封面换了地址跟着变，所以小图可以让浏览器长期缓存。
+        let version = item
+            .thumb_tried_at
+            .map(|at| at.unix_timestamp())
+            .unwrap_or_default();
+        format!("/thumb/{}?v={version}", item.id)
+    } else if cover_direct {
+        item.cover_url.clone()
+    } else {
+        String::new()
+    }
+}
+
+/// 列表里的一格。封面见 [`cover_url`]；能直接播的给出跳转入口。
+pub(super) fn tile(
+    state: &AppState,
+    item: &ItemRow,
+    way: Way,
+    confidence: &str,
+    cover_direct: bool,
+) -> Value {
     let mut tile = json!({
         "id": item.id,
         "kind": item.media_kind,
@@ -141,7 +171,7 @@ pub(super) fn tile(item: &ItemRow, way: Way, confidence: &str) -> Value {
         "source": item.source_key,
         "title": item.title,
         "subtitle": item.subtitle,
-        "cover": {"url": item.cover_url, "aspect": item.cover_aspect},
+        "cover": {"url": cover_url(state, item, cover_direct), "aspect": item.cover_aspect},
         "duration_seconds": item.duration_seconds,
         "language": item.language,
         "tags": item.tags,

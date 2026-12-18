@@ -1,7 +1,7 @@
-//! 打开一条作品：源站页面地址、分集目录、嵌入页地址、漫画的图片地址清单。
+//! 打开一条作品：源站页面地址、分集目录、嵌入页地址、漫画的图片地址清单、小说一章的正文。
 //!
-//! 这里经手的仍然只有地址和文字。图片地址交给浏览器，由浏览器直接向源站取；
-//! 后台不读任何一张图。
+//! 这里经手的只有地址和文字。图片地址交给浏览器，由浏览器直接向源站取，这里不读任何一张图；
+//! 小说正文是文字，由后台取来、存下、发给用户。
 
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use crate::{
     store::{
         self,
         items::ItemRow,
-        open::{Chapter, DetailRow, PageImage, PagesRow},
+        open::{Chapter, DetailRow, PageImage, PagesRow, TextRow},
     },
     urlpolicy::MediaUrlPolicy,
 };
@@ -32,6 +32,11 @@ pub const MAX_PAGES: usize = 1000;
 /// 一话里最多替多少页去问源站要地址（延迟解析的页）。再多就截断，对源站保持克制。
 pub const MAX_TOKEN_PAGES: usize = 40;
 const MAX_DESCRIPTION_CHARS: usize = 4000;
+/// 小说正文变得慢，缓存三十天。
+const TEXT_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
+/// 一章正文最多留这么多字节，超出的截断。要比出口检查给 JSON 的 1 MiB 小得多。
+pub const MAX_TEXT_BYTES: usize = 600 * 1024;
+const MAX_PARAGRAPH_CHARS: usize = 20_000;
 /// 没有分话的作品在插件接口里用的章节编号。
 pub const SINGLE_CHAPTER: &str = "_";
 
@@ -42,6 +47,11 @@ pub enum OpenError {
     Unsupported,
     #[error("源站这次没有给出可以直连的图片地址")]
     NoPages,
+    #[error("源站这次没有给出正文")]
+    NoText,
+    /// 正文里有不允许出现的内容。
+    #[error("这一章不能显示")]
+    Blocked,
     #[error(transparent)]
     Host(#[from] HostError),
     #[error(transparent)]
@@ -179,17 +189,7 @@ impl From<PagesRow> for Pages {
 /// 取漫画一话的图片地址。`chapter` 为空表示第一话。
 pub async fn pages(state: &AppState, item: &ItemRow, chapter: &str) -> Result<Pages, OpenError> {
     let chapter = if chapter.is_empty() {
-        // 第一话的编号在详情里；详情取不到时按单话作品处理。
-        match detail(state, item).await {
-            Ok(row) => row
-                .chapters
-                .0
-                .first()
-                .map(|chapter| chapter.id.clone())
-                .unwrap_or_else(|| SINGLE_CHAPTER.to_owned()),
-            Err(OpenError::Database(error)) => return Err(error.into()),
-            Err(_) => SINGLE_CHAPTER.to_owned(),
-        }
+        first_chapter(state, item).await?
     } else {
         chapter.to_owned()
     };
@@ -237,6 +237,137 @@ pub async fn pages(state: &AppState, item: &ItemRow, chapter: &str) -> Result<Pa
             Ok(row.into())
         })
         .await
+}
+
+/// 第一话（章）的编号在详情里；详情取不到时按单话作品处理。
+async fn first_chapter(state: &AppState, item: &ItemRow) -> Result<String, OpenError> {
+    match detail(state, item).await {
+        Ok(row) => Ok(row
+            .chapters
+            .0
+            .first()
+            .map(|chapter| chapter.id.clone())
+            .unwrap_or_else(|| SINGLE_CHAPTER.to_owned())),
+        Err(OpenError::Database(error)) => Err(error.into()),
+        Err(_) => Ok(SINGLE_CHAPTER.to_owned()),
+    }
+}
+
+/// 取小说一章的正文。`chapter` 为空表示第一章。正文存下来，所有人共用。
+pub async fn text(state: &AppState, item: &ItemRow, chapter: &str) -> Result<TextRow, OpenError> {
+    let chapter = if chapter.is_empty() {
+        first_chapter(state, item).await?
+    } else {
+        chapter.to_owned()
+    };
+    if let Some(row) = store::open::text(&state.db, item.id, &chapter).await? {
+        return Ok(row);
+    }
+    state
+        .open_flights
+        .run((item.id, format!("\u{0}text\u{0}{chapter}")), async {
+            if let Some(row) = store::open::text(&state.db, item.id, &chapter).await? {
+                return Ok(row);
+            }
+            let parsed =
+                fetch_text(state, &item.source_key, &item.source_item_id, &chapter).await?;
+            if state
+                .content_policy
+                .blocked_term(
+                    std::iter::once(parsed.title.as_str())
+                        .chain(parsed.paragraphs.iter().map(String::as_str)),
+                )
+                .is_some()
+            {
+                return Err(OpenError::Blocked);
+            }
+            Ok(store::open::put_text(
+                &state.db,
+                item.id,
+                &chapter,
+                &parsed.title,
+                &parsed.paragraphs,
+                parsed.truncated,
+                OffsetDateTime::now_utc() + TEXT_TTL,
+            )
+            .await?)
+        })
+        .await
+}
+
+/// 向插件要一章正文，不经过缓存。准入检查也用它确认这个源真的给得出正文。
+pub async fn fetch_text(
+    state: &AppState,
+    source: &str,
+    source_item_id: &str,
+    chapter: &str,
+) -> Result<ParsedText, OpenError> {
+    let timeout = state.settings.host_timeout;
+    let (source, id, wanted) = (
+        source.to_owned(),
+        source_item_id.to_owned(),
+        chapter.to_owned(),
+    );
+    let value = state
+        .host_call(move |host| {
+            host.invoke(&source, "textChapter", &[json!(id), json!(wanted)], timeout)
+        })
+        .await?;
+    let parsed = parse_text(&value);
+    if parsed.paragraphs.is_empty() {
+        return Err(OpenError::NoText);
+    }
+    Ok(parsed)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParsedText {
+    pub title: String,
+    pub paragraphs: Vec<String>,
+    pub truncated: bool,
+}
+
+/// 把插件 `textChapter()` 的返回值变成一段一段的纯文字：去掉控制字符和空段，
+/// 总量超过 [`MAX_TEXT_BYTES`] 就截断。
+pub fn parse_text(value: &Value) -> ParsedText {
+    let clean = |text: &str, max: usize| -> String {
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(max)
+            .collect()
+    };
+    let mut parsed = ParsedText {
+        title: value["title"]
+            .as_str()
+            .map(|title| clean(title, 200))
+            .unwrap_or_default(),
+        ..ParsedText::default()
+    };
+    let mut bytes = 0;
+    for paragraph in value["paragraphs"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_str)
+        // 插件偶尔把几段放在一个字符串里。
+        .flat_map(|text| text.split(['\n', '\r']))
+    {
+        let paragraph = clean(paragraph, MAX_PARAGRAPH_CHARS);
+        if paragraph.is_empty() {
+            continue;
+        }
+        if bytes + paragraph.len() > MAX_TEXT_BYTES {
+            parsed.truncated = true;
+            break;
+        }
+        bytes += paragraph.len();
+        parsed.paragraphs.push(paragraph);
+    }
+    parsed
 }
 
 fn pages_ttl(pages: &[PageImage], now: OffsetDateTime) -> Duration {
@@ -413,6 +544,36 @@ mod tests {
         })
         .unwrap();
         assert_eq!((calls, pages.len()), (MAX_TOKEN_PAGES, MAX_TOKEN_PAGES));
+    }
+
+    #[test]
+    fn chapter_text_becomes_clean_paragraphs() {
+        let parsed = parse_text(&json!({
+            "title": "  第一章\u{0007} 开始 ",
+            "paragraphs": ["  第一段。 ", "", "第二段\n第三段\r\n", 7, "   ", "<b>不解释标记</b>"]
+        }));
+        assert_eq!(parsed.title, "第一章  开始");
+        assert_eq!(
+            parsed.paragraphs,
+            ["第一段。", "第二段", "第三段", "<b>不解释标记</b>"]
+        );
+        assert!(!parsed.truncated);
+        assert_eq!(
+            parse_text(&json!({"paragraphs": "不是数组"})),
+            ParsedText::default()
+        );
+    }
+
+    #[test]
+    fn very_long_chapters_are_cut() {
+        let long: Vec<String> = (0..400).map(|_| "字".repeat(1000)).collect();
+        let parsed = parse_text(&json!({"title": "长", "paragraphs": long}));
+        assert!(parsed.truncated);
+        let bytes: usize = parsed.paragraphs.iter().map(String::len).sum();
+        assert!(
+            bytes <= MAX_TEXT_BYTES && bytes > MAX_TEXT_BYTES - 4000,
+            "{bytes}"
+        );
     }
 
     #[test]

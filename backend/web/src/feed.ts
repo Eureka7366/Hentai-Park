@@ -30,7 +30,8 @@ export function useFeed(mode: "grid" | "swipe", category: string | null, active:
   const [error, setError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const [generation, setGeneration] = useState(0);
-  const state = useRef({ tiles, loading: false, ended: false, controller: null as AbortController | null });
+  // relaxed：没看过的已经给完了，之后把以前看过的也排进来（只排除这个列表里已有的）。
+  const state = useRef({ tiles, loading: false, ended: false, relaxed: false, controller: null as AbortController | null });
   state.current.tiles = tiles;
 
   const loadMore = useCallback(() => {
@@ -42,7 +43,8 @@ export function useFeed(mode: "grid" | "swipe", category: string | null, active:
     const controller = new AbortController();
     current.controller = controller;
     const loaded = current.tiles.map((tile) => tile.id);
-    const seen = [...new Set([...seenIds(), ...loaded])].slice(-MAX_SEEN);
+    const seen = (current.relaxed ? loaded : [...new Set([...seenIds(), ...loaded])]).slice(-MAX_SEEN);
+    let again = false;
     const now = getSettings();
     recommend(
       {
@@ -59,7 +61,11 @@ export function useFeed(mode: "grid" | "swipe", category: string | null, active:
       .then((page) => {
         const known = new Set(state.current.tiles.map((tile) => tile.id));
         const fresh = page.items.filter((tile) => !known.has(tile.id));
-        if (fresh.length === 0) {
+        if (fresh.length === 0 && !current.relaxed && seen.length > loaded.length) {
+          // 新的没有了：不让列表空着，回头把看过的也给出来。分类里内容少的时候尤其需要。
+          current.relaxed = true;
+          again = true;
+        } else if (fresh.length === 0) {
           current.ended = true;
           setEnded(true);
         } else {
@@ -74,6 +80,7 @@ export function useFeed(mode: "grid" | "swipe", category: string | null, active:
         if (current.controller === controller) {
           current.loading = false;
           setLoading(false);
+          if (again) loadMore();
         }
       });
   }, [mode, category]);
@@ -84,6 +91,7 @@ export function useFeed(mode: "grid" | "swipe", category: string | null, active:
     current.controller?.abort();
     current.loading = false;
     current.ended = false;
+    current.relaxed = false;
     current.tiles = [];
     setTiles([]);
     setEnded(false);

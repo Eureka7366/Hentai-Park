@@ -88,9 +88,12 @@ export async function startOrigin({ media = Buffer.alloc(0), port = 0 } = {}) {
     if (path === "/nocors/video.webm") return media206({});
     if (path.startsWith("/cover/")) return { status: 200, type: "image/png", body: png };
     // 指定尺寸和颜色的图：/art/宽x高/rrggbb.png，给界面测试当封面和漫画页。
-    const art = /^\/art\/(\d{2,3})x(\d{2,4})\/([0-9a-f]{6})\.png$/.exec(path);
+    // 前面加 /locked 的是防盗链版本：没有本站来路就拒绝。
+    const guarded = path.startsWith("/locked/art/");
+    if (guarded && !hasOwnReferer(request)) return forbidden;
+    const art = /^\/art\/(\d{2,3})x(\d{2,4})\/([0-9a-f]{6})\.png$/.exec(guarded ? path.slice("/locked".length) : path);
     if (art) {
-      const body = (arts[path] ??= solidPng(Number(art[1]), Math.min(Number(art[2]), 1600), [0, 2, 4].map((at) => parseInt(art[3].slice(at, at + 2), 16))));
+      const body = (arts[art[0]] ??= solidPng(Number(art[1]), Math.min(Number(art[2]), 1600), [0, 2, 4].map((at) => parseInt(art[3].slice(at, at + 2), 16))));
       return { status: 200, type: "image/png", body, headers: cors };
     }
 

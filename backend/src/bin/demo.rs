@@ -87,7 +87,12 @@ async fn run() -> Result<(), String> {
         host,
         MediaUrlPolicy::demo(),
         Some(&admin_token),
-        Settings::default(),
+        Settings {
+            // 演示时的封面小图放在给定的目录里；不给就不做小图。
+            thumbs_dir: argument("--thumbs").map(std::path::PathBuf::from),
+            thumbs_all: std::env::var("PARK_BACKEND_THUMBS_ALL").is_ok_and(|value| value == "1"),
+            ..Settings::default()
+        },
     );
     if let Some(dir) = argument("--web") {
         let app = park_backend::web::WebApp::load(std::path::Path::new(&dir))

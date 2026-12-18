@@ -1,6 +1,6 @@
 // 后台接口的调用。所有请求都发给同一个来源；媒体内容不经过这里。
 
-import type { Catalog, ClientClass, Opened, PageList, RecommendPage, Tile } from "./types";
+import type { Catalog, ClientClass, Opened, PageList, RecommendPage, Tile, TextChapter } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -95,6 +95,13 @@ export function pages(id: number, chapter: string, signal?: AbortSignal): Promis
   const params = new URLSearchParams({ client });
   if (chapter) params.set("chapter", chapter);
   return request(`/api/v1/items/${id}/pages?${params}`, { signal });
+}
+
+/** 小说一章的正文。正文是文字，由后台直接给。 */
+export function text(id: number, chapter: string, signal?: AbortSignal): Promise<TextChapter> {
+  const params = new URLSearchParams({ client });
+  if (chapter) params.set("chapter", chapter);
+  return request(`/api/v1/items/${id}/text?${params}`, { signal });
 }
 
 /** 播放入口的完整地址：带上浏览器类别。后台对它只回一条跳转。 */

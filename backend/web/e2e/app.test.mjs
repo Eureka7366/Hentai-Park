@@ -1,7 +1,8 @@
 // 界面的端到端测试：真实浏览器 + 演示后台 + 本机模拟源站，全程不接触任何真实站点。
 //
 // 除了界面行为，这里再从浏览器一侧确认一遍“不中转”：页面向后台发的所有请求里，
-// 没有一个回的是视频、音频或图片；视频和图片的字节都是浏览器直接向（模拟）源站取的。
+// 没有一个回的是视频或音频；图片只有后台存的封面小图（很小的 JPEG）这一种，
+// 其余视频和图片的字节都是浏览器直接向（模拟）源站取的。
 //
 // 运行前：cargo build --features demo（在 backend/ 下），npm run build（在 backend/web 下），
 // 环境变量 PARK_BACKEND_TEST_DATABASE_URL 指向一个 PostgreSQL。
@@ -74,6 +75,13 @@ async function idOf(page, title) {
   assert.ok(id, `目录里应该有“${title}”`);
   return id;
 }
+
+/** 等列表换成只有这个分类的内容。 */
+const onlyCategory = (page, label) =>
+  page.waitForFunction((wanted) => {
+    const labels = [...document.querySelectorAll(".tile-category")].map((node) => node.textContent);
+    return labels.length > 0 && labels.every((text) => text === wanted);
+  }, label);
 
 const openItem = (page, id) => page.evaluate((value) => void (location.hash = `#/item/${value}`), id);
 const fromBrowser = (path) => stack.origin.log.filter((entry) => entry.browser && entry.path.startsWith(path));
@@ -180,6 +188,47 @@ test("漫画：图片由浏览器直接向源站取，不带来路", skip, async
   assert.ok(fetched.length >= 1 && fetched.every((entry) => entry.referer === null), "取图时不带来路");
   await page.getByRole("navigation", { name: "分集" }).getByRole("button", { name: "第二话" }).click();
   await page.locator(".reader img.reader-page").first().waitFor();
+  await context.close();
+});
+
+test("小说：没有封面就显示文字封面，正文由后台给，能翻章", skip, async () => {
+  const { page, context } = await visit();
+  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "小说" }).click();
+  await onlyCategory(page, "小说");
+  // 首页上露过面的也要在分类里出现：新的给完了，会接着给看过的。
+  await page.waitForFunction(() => document.querySelectorAll(".tile").length === 3);
+  assert.equal(await page.locator(".tile-cover-text").count(), 3);
+  assert.equal(await page.locator(".tile img").count(), 0, "没有封面的小说不去取任何图");
+  const id = await idOf(page, "长夜演示");
+  stack.origin.log.length = 0;
+  await openItem(page, id);
+  await page.locator(".text-reader p").first().waitFor();
+  assert.equal(await page.locator(".text-reader-title").innerText(), "第一章 起");
+  assert.equal(await page.locator(".text-reader p").count(), 12);
+  assert.match(await page.locator(".text-reader p").first().innerText(), /第一章的第 1 段/);
+  await page.getByRole("button", { name: "下一章" }).click();
+  await page.locator(".text-reader-title", { hasText: "第二章 承" }).waitFor();
+  assert.ok(await page.getByRole("button", { name: "下一章" }).isDisabled());
+  assert.deepEqual(fromBrowser("/"), [], "读小说时浏览器不碰源站");
+  assert.equal(await page.locator(".detail video, .detail iframe, .detail img").count(), 0);
+  await context.close();
+});
+
+test("封面有防盗链的源：格子里用的是后台存的小图，浏览器不去碰源站的封面", skip, async () => {
+  const { page, context } = await visit();
+  stack.origin.log.length = 0;
+  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "录播" }).click();
+  await onlyCategory(page, "录播");
+  await page.waitForFunction(() => document.querySelectorAll(".tile img").length === 4);
+  await page.waitForFunction(() => [...document.querySelectorAll(".tile img")].every((image) => image.naturalWidth > 0));
+  const covers = await page.locator(".tile img").evaluateAll((images) => images.map((image) => [new URL(image.src).pathname, image.naturalWidth]));
+  assert.equal(covers.length, 4);
+  assert.ok(covers.every(([path, width]) => /^\/thumb\/\d+$/.test(path) && width === 360), JSON.stringify(covers));
+  assert.deepEqual(fromBrowser("/locked/art/"), []);
+  // 正片照常由浏览器直连源站。
+  await page.locator(".tile-link").first().click();
+  await page.waitForFunction(() => document.querySelector(".detail video")?.currentTime > 0);
+  assert.ok(fromBrowser("/open/video.webm").length >= 1);
   await context.close();
 });
 
@@ -334,11 +383,15 @@ test("画像只在本机：看过的会改变随请求带上的画像，无痕�
   await context.close();
 });
 
-test("页面发给后台的请求里，没有一个回的是视频、音频或图片", skip, () => {
+test("页面发给后台的请求里，没有视频和音频；图片只有封面小图", skip, () => {
   assert.ok(fromBackend.length > 50, "前面的测试应该已经产生了足够多的请求");
-  const media = fromBackend.filter((reply) => /^(video|audio)\//.test(reply.type) || (/^image\//.test(reply.type) && reply.type !== "image/svg+xml"));
+  const media = fromBackend.filter((reply) => /^(video|audio)\//.test(reply.type) || /mpegurl|octet-stream/.test(reply.type));
   assert.deepEqual(media, []);
-  const allowed = /^(text\/html|text\/css|text\/javascript|application\/json|application\/manifest\+json|image\/svg\+xml)/;
+  // 后台发的图片只有两种：页面自己的图标，和 /thumb/ 下重新压过的小 JPEG。
+  const images = fromBackend.filter((reply) => /^image\//.test(reply.type) && reply.type !== "image/svg+xml");
+  assert.ok(images.length >= 4, "前面的测试应该取过封面小图");
+  assert.deepEqual(images.filter((reply) => !(reply.type === "image/jpeg" && /^\/thumb\/\d+$/.test(reply.path))), []);
+  const allowed = /^(text\/html|text\/css|text\/javascript|application\/json|application\/manifest\+json|image\/svg\+xml|image\/jpeg)/;
   const odd = fromBackend.filter((reply) => reply.status === 200 && !allowed.test(reply.type));
   assert.deepEqual(odd, []);
 });

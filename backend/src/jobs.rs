@@ -1,4 +1,4 @@
-//! 后台自己定时做的事：同步插件包、按间隔抓取、清理过期的播放地址和抓取记录。
+//! 后台自己定时做的事：同步插件包、按间隔抓取、补封面小图、清理过期的播放地址和抓取记录。
 
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use crate::{
     host::HostError,
     state::AppState,
     store::{self, sources::SyncReport},
+    thumbs,
 };
 
 const PURGE_INTERVAL: Duration = Duration::from_secs(600);
@@ -98,6 +99,11 @@ pub async fn purge_round(state: &AppState) {
         Ok(rows) => tracing::debug!(rows, "清理了过期的详情和图片地址缓存"),
         Err(error) => tracing::warn!(%error, "清理详情和图片地址缓存失败"),
     }
+    match thumbs::release_stale(state).await {
+        Ok(0) => {}
+        Ok(files) => tracing::debug!(files, "清掉了不再需要的封面小图"),
+        Err(error) => tracing::warn!(%error, "清理封面小图失败"),
+    }
     match store::items::expire_hot_ranks(&state.db, store::items::HOT_RANK_DAYS).await {
         Ok(0) => {}
         Ok(rows) => tracing::debug!(rows, "清掉了过期的热门榜名次"),
@@ -110,12 +116,31 @@ pub async fn purge_round(state: &AppState) {
     }
 }
 
+/// 给刚抓到的作品补封面小图。没有配置小图目录或者上限为 0 时什么都不做。
+pub async fn thumb_round(state: &AppState, limit: usize, shutdown: &CancellationToken) {
+    if limit == 0 || state.settings.thumbs_dir.is_none() {
+        return;
+    }
+    match thumbs::round(state, None, limit, shutdown).await {
+        Ok(round) if round.made + round.failed > 0 || round.disk_full => tracing::info!(
+            made = round.made,
+            failed = round.failed,
+            disk_full = round.disk_full,
+            "一轮封面小图结束"
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "做封面小图失败"),
+    }
+}
+
 /// 定时任务的安排。
 #[derive(Clone, Copy, Debug)]
 pub struct Schedule {
     /// 两轮抓取之间的间隔；`None` 表示不定时抓取。
     pub crawl_interval: Option<Duration>,
     pub crawl_pages: u32,
+    /// 每轮抓取之后最多做几张封面小图；0 表示不做。
+    pub thumbs_per_round: usize,
 }
 
 /// 定时任务的主循环，直到收到停止信号。
@@ -134,6 +159,7 @@ pub async fn run(state: AppState, schedule: Schedule, shutdown: CancellationToke
             _ = tick(&mut crawl) => {
                 let round = crawl_round(&state, schedule.crawl_pages, &shutdown).await;
                 tracing::info!(succeeded = round.succeeded, failed = round.failed, "一轮定时抓取结束");
+                thumb_round(&state, schedule.thumbs_per_round, &shutdown).await;
             }
         }
     }

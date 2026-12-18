@@ -46,6 +46,7 @@ export interface RecommendPage {
 export type Watch =
   | { way: "direct"; play_url: string; report_url: string; format: "file" | "hls" | null; qualities: number[] }
   | { way: "direct"; pages_url: string }
+  | { way: "direct"; text_url: string }
   | { way: "direct"; error: string }
   | { way: "embed"; url: string }
   | { way: "external"; url: string | null };
@@ -60,6 +61,14 @@ export interface Opened extends Tile {
 export interface PageList {
   chapter: string;
   pages: { url: string; width?: number; height?: number }[];
+}
+
+export interface TextChapter {
+  chapter: string;
+  title: string;
+  paragraphs: string[];
+  /** 这一章太长，后面的没有收进来。 */
+  truncated: boolean;
 }
 
 export interface Catalog {

@@ -76,7 +76,7 @@ impl Route {
 /// 后台的全部路由。新增接口必须登记在这里并声明内容类别。
 pub fn route_table() -> Vec<Route> {
     use Access::{Admin, ProbeToken, Public};
-    use EgressClass::{Asset, Json, Page, Redirect, Text};
+    use EgressClass::{Asset, Json, Page, Redirect, Text, Thumbnail};
     let route = Route::new;
     vec![
         route(Method::GET, "/", Page, Public, get(web::index)),
@@ -118,6 +118,20 @@ pub fn route_table() -> Vec<Route> {
             Json,
             Public,
             get(open::pages),
+        ),
+        route(
+            Method::GET,
+            "/api/v1/items/{id}/text",
+            Json,
+            Public,
+            get(open::text),
+        ),
+        route(
+            Method::GET,
+            "/thumb/{id}",
+            Thumbnail,
+            Public,
+            get(open::thumb),
         ),
         route(
             Method::POST,
@@ -253,6 +267,13 @@ pub fn route_table() -> Vec<Route> {
             Json,
             Admin,
             post(admin::crawl),
+        ),
+        route(
+            Method::POST,
+            "/api/v1/admin/sources/{key}/thumbnails",
+            Json,
+            Admin,
+            post(admin::thumbnails),
         ),
         route(
             Method::POST,
@@ -437,10 +458,13 @@ pub struct Visible {
     /// 正片的看法，不会是 `hidden`。
     pub way: Way,
     pub confidence: String,
+    /// 这类浏览器能直接向源站取封面。
+    pub cover_direct: bool,
     pub embed_template: Option<String>,
 }
 
-/// 取一个对当前浏览器可见的作品：源已准入、封面能直连、正片有看法。
+/// 取一个对当前浏览器可见的作品：源已准入、正片有看法，并且有封面可以显示
+/// （浏览器能直连，或者后台存了小图；小说可以没有封面）。规则与列表查询一致。
 /// 其余情况一律当作不存在，不区分原因。
 pub async fn visible_item(
     state: &AppState,
@@ -465,11 +489,14 @@ pub async fn visible_item(
     let body = find(part)
         .and_then(|row| Some((Way::parse(&row.way)?, row.confidence.clone())))
         .filter(|(way, _)| *way != Way::Hidden);
+    let has_cover = item.media_kind == "novel"
+        || (!item.cover_url.is_empty() && (cover_direct || item.thumb_state == "ready"));
     match body {
-        Some((way, confidence)) if cover_direct && !item.cover_url.is_empty() => Ok(Visible {
+        Some((way, confidence)) if has_cover => Ok(Visible {
             item,
             way,
             confidence,
+            cover_direct,
             embed_template: source.embed_template,
         }),
         _ => Err(ApiError::not_found()),

@@ -46,7 +46,10 @@ function works(origin, prefix, count, size, extra = () => ({})) {
 
 const byId = (items, build) => Object.fromEntries(items.map((item) => [item.id, build(item)]));
 
-/** 五个模拟源：直接播（横屏、竖屏）、嵌入源站播放器、只能去源站看、漫画。 */
+/**
+ * 七个模拟源：直接播（横屏、竖屏）、嵌入源站播放器、只能去源站看、漫画、
+ * 封面有防盗链的视频站（封面靠后台存的小图）、小说（正文由后台发）。
+ */
 export function webFixture(origin) {
   const open = (item) => [{ quality: 360, label: "360P", url: `${origin}/open/video.webm`, format: "webm" }];
   const locked = (item) => [
@@ -65,6 +68,13 @@ export function webFixture(origin) {
       width: 400,
       height: 560 + index,
     }));
+
+  const guarded = works(origin, "g", 4, [640, 360], () => ({ titlePrefix: "封面防盗链" })).map((item) => ({
+    ...item,
+    cover: item.cover.replace("/art/", "/locked/art/"),
+  }));
+  const novel = ["长夜演示", "雨季演示", "短篇演示"].map((title, index) => ({ id: `n${index + 1}`, title, cover: "", tags: [TAGS[index]] }));
+  const paragraphs = (label) => Array.from({ length: 12 }, (_, index) => `${label}的第 ${index + 1} 段。这是演示用的文字，没有实际内容。`);
 
   return {
     sources: [
@@ -110,6 +120,29 @@ export function webFixture(origin) {
         },
         chapters: byId(comic, (item) => ({ pages: pages(Number(item.id.slice(1))) })),
       },
+      {
+        key: "web-guarded", name: "界面演示·封面防盗链", type: "video", category: "recording",
+        feeds: ["latest"],
+        imageHeaderValues: { Referer: `${origin}/` },
+        items: guarded,
+        details: byId(guarded, detail),
+        videos: byId(guarded, open),
+      },
+      {
+        key: "web-novel", name: "界面演示·小说", type: "novel", category: "novel",
+        feeds: ["latest"],
+        items: novel,
+        details: {
+          ...byId(novel, (item) => ({ ...detail(item), singleChapterId: "_" })),
+          n1: { ...detail(novel[0]), chapters: [{ id: "c1", title: "第一章 起" }, { id: "c2", title: "第二章 承" }] },
+        },
+        textChapters: {
+          "n1:c1": { title: "第一章 起", paragraphs: paragraphs("第一章") },
+          "n1:c2": { title: "第二章 承", paragraphs: paragraphs("第二章") },
+          n2: { title: "", paragraphs: paragraphs("雨季") },
+          n3: { title: "", paragraphs: paragraphs("短篇") },
+        },
+      },
     ],
   };
 }
@@ -117,7 +150,7 @@ export function webFixture(origin) {
 const EMBEDS = { "web-jav": "/embed/{id}" };
 
 /**
- * 启动整套：模拟源站 + 带前端页面的演示后台，五个源都检查并准入。
+ * 启动整套：模拟源站 + 带前端页面的演示后台，每个源都检查并准入。
  * @returns {Promise<{ url: string, origin: Awaited<ReturnType<typeof startOrigin>>, admin: Function, stop: () => Promise<void> }>}
  */
 export async function startStack({ listen = "127.0.0.1:0", log = () => {} } = {}) {
@@ -126,7 +159,7 @@ export async function startStack({ listen = "127.0.0.1:0", log = () => {} } = {}
   let demo;
   try {
     const fixture = webFixture(origin.url);
-    demo = await startDemoBackend({ fixture, listen, web: WEB_DIST });
+    demo = await startDemoBackend({ fixture, listen, web: WEB_DIST, thumbs: true });
     const call = async (method, route, body) => {
       const reply = await demo.admin(method, route, body);
       if (reply.status !== 200) throw new Error(`${method} ${route} → ${reply.status} ${JSON.stringify(reply.body)}`);
@@ -138,9 +171,13 @@ export async function startStack({ listen = "127.0.0.1:0", log = () => {} } = {}
       }
       await call("POST", `/api/v1/admin/sources/${source.key}/crawl`);
       const run = await call("POST", `/api/v1/admin/sources/${source.key}/probe-runs`, { items: 2, note: "界面测试" });
-      await runProbe({ page: `${demo.url}${run.page_path}`, clientClass: "desktop" });
+      // 没有封面的小说源没有要浏览器测的东西：正文由后台发，发起检查时后台已经确认取得到。
+      const browserWork = source.type !== "novel" || source.items.some((item) => item.cover);
+      if (browserWork) await runProbe({ page: `${demo.url}${run.page_path}`, clientClass: "desktop" });
       await call("POST", `/api/v1/admin/probe-runs/${run.id}/evaluate`);
       await call("POST", `/api/v1/admin/sources/${source.key}/status`, { status: "admitted" });
+      // 浏览器取不到封面的源，由后台存一份小图。
+      if (source.imageHeaderValues) await call("POST", `/api/v1/admin/sources/${source.key}/thumbnails`, { limit: 20 });
       log(`已准入 ${source.key}`);
     }
     // 源站的访问记录从这里重新记：之后的每个请求都来自被测的页面。

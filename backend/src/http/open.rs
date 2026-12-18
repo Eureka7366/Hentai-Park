@@ -1,11 +1,16 @@
 //! 打开一条作品：它在当前浏览器上怎么看，以及看的时候需要的地址。
 //!
-//! 三种看法：能直接播（或直接显示）的用我们自己的播放器和阅读器，浏览器直连源站；
+//! 三种看法：能直接播（或直接显示）的用我们自己的播放器和阅读器，浏览器直连源站
+//! （小说正文和封面小图例外：它们是文字和很小的图片，由后台发）；
 //! 不能的嵌入源站的播放页；再不行只给源站的页面地址，去源站看。哪一种由能力表决定，
 //! 这里不做任何“试试中转”的回退。
 
-use axum::{extract::State, Json};
-use http::HeaderMap;
+use axum::{
+    extract::State,
+    response::{IntoResponse, Response},
+    Json,
+};
+use http::{header, HeaderMap};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -21,6 +26,7 @@ use crate::{
     play::{self, PlayError},
     state::AppState,
     store::play::{bump, Counter},
+    thumbs,
 };
 
 const MAX_EPISODE_CHARS: usize = 200;
@@ -46,7 +52,13 @@ pub async fn open_item(
     }
     let visible = visible_item(&state, id, class).await?;
     let item = &visible.item;
-    let mut body = tile(item, visible.way, &visible.confidence);
+    let mut body = tile(
+        &state,
+        item,
+        visible.way,
+        &visible.confidence,
+        visible.cover_direct,
+    );
 
     // 详情取不到不挡路：照样能播，只是没有简介、选集和源站链接。
     let detail = match open::detail(&state, item).await {
@@ -115,6 +127,10 @@ pub async fn open_item(
                 }
             }
         }
+        (Way::Direct, "novel") => json!({
+            "way": "direct",
+            "text_url": format!("/api/v1/items/{}/text", item.id),
+        }),
         (Way::Direct, _) => json!({
             "way": "direct",
             "pages_url": format!("/api/v1/items/{}/pages", item.id),
@@ -171,6 +187,7 @@ pub async fn pages(
             "not_displayable",
             "这个源的图片需要还原处理，浏览器里直接看不了",
         )),
+        Err(OpenError::NoText | OpenError::Blocked) => Err(ApiError::not_found()),
         Err(OpenError::NoPages) => Err(ApiError::upstream(
             "no_direct_page",
             "源站这次没有给出可以直连的图片地址",
@@ -183,6 +200,59 @@ pub async fn pages(
             ))
         }
     }
+}
+
+/// `GET /api/v1/items/{id}/text`：小说一章的正文，一段一段的纯文字。
+/// 正文由后台向源站取来并存下，所有人共用。
+pub async fn text(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ApiPath(id): ApiPath<i64>,
+    ApiQuery(params): ApiQuery<PagesParams>,
+) -> Result<Json<Value>, ApiError> {
+    let class = client_class(params.client.as_deref(), &headers)?;
+    let chapter = params.chapter.as_deref().unwrap_or_default();
+    if chapter.chars().count() > MAX_EPISODE_CHARS {
+        return Err(ApiError::bad_request("chapter 太长"));
+    }
+    let visible = visible_item(&state, id, class).await?;
+    if visible.item.media_kind != "novel" || visible.way != Way::Direct {
+        return Err(ApiError::not_found());
+    }
+    match open::text(&state, &visible.item, chapter).await {
+        Ok(row) => Ok(Json(json!({
+            "chapter": row.chapter,
+            "title": row.title,
+            "paragraphs": row.paragraphs.0,
+            "truncated": row.truncated,
+        }))),
+        Err(OpenError::Database(error)) => Err(error.into()),
+        Err(OpenError::Blocked) => Err(ApiError::not_found()),
+        Err(OpenError::Host(error)) => {
+            tracing::info!(code = %error.code, "向源站取正文失败");
+            Err(ApiError::upstream("upstream_failed", "向源站取正文失败"))
+        }
+        Err(_) => Err(ApiError::upstream("no_text", "源站这次没有给出正文")),
+    }
+}
+
+/// `GET /thumb/{id}`：后台存的封面小图。只有重新压过的小 JPEG，见 [`crate::thumbs`]。
+pub async fn thumb(
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Response, ApiError> {
+    let bytes = thumbs::read(&state, id)
+        .await
+        .ok_or_else(ApiError::not_found)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            // 地址里带着版本号，封面换了地址就变，所以可以放心长期缓存，少发一次是一次。
+            (header::CACHE_CONTROL, "public, max-age=2592000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 /// 查询串里的值：除字母、数字和 `-._~` 外一律写成 %XX。

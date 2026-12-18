@@ -21,5 +21,6 @@ pub mod store;
 pub mod tags;
 #[cfg(feature = "demo")]
 pub mod testing;
+pub mod thumbs;
 pub mod urlpolicy;
 pub mod web;

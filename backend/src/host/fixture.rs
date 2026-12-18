@@ -1,7 +1,7 @@
 //! 固定数据的源：演示和测试用，不进入正式构建。
 //!
-//! 它按一份 JSON 夹具回答插件方法，不访问任何真实站点。读取播放清单时，
-//! 先查夹具里的文本，其次只允许访问本机回环地址上的模拟源站。
+//! 它按一份 JSON 夹具回答插件方法，不访问任何真实站点。读取播放清单和封面图时，
+//! 先查夹具里的内容，其次只允许访问本机回环地址上的模拟源站。
 
 use std::{
     collections::HashMap,
@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
-use super::{HostError, SourceDescriptor, SourceHost, TextResponse};
+use super::{HostError, ImageResponse, SourceDescriptor, SourceHost, TextResponse};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -35,6 +35,9 @@ struct FixtureSource {
     account_required: bool,
     #[serde(default)]
     image_headers: Vec<String>,
+    /// 取封面图时带的请求头（名字 → 值）。
+    #[serde(default)]
+    image_header_values: HashMap<String, String>,
     /// 列表第一页返回的作品。
     #[serde(default)]
     items: Vec<Value>,
@@ -72,6 +75,17 @@ struct FixtureText {
     text: String,
 }
 
+/// 夹具里的一张图：`hex` 是文件内容的十六进制写法。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FixtureImage {
+    #[serde(default = "default_status")]
+    status: u16,
+    #[serde(default)]
+    content_type: String,
+    hex: String,
+}
+
 fn default_status() -> u16 {
     200
 }
@@ -82,6 +96,9 @@ struct FixtureFile {
     sources: Vec<FixtureSource>,
     #[serde(default)]
     texts: HashMap<String, FixtureText>,
+    /// 以图片地址为键。
+    #[serde(default)]
+    images: HashMap<String, FixtureImage>,
 }
 
 struct Entry {
@@ -92,6 +109,7 @@ struct Entry {
 pub struct FixtureHost {
     entries: Mutex<Vec<Entry>>,
     texts: HashMap<String, FixtureText>,
+    images: HashMap<String, FixtureImage>,
     calls: Mutex<HashMap<String, usize>>,
     delay: Mutex<Duration>,
 }
@@ -104,6 +122,7 @@ impl FixtureHost {
         Ok(Self {
             entries: Mutex::new(entries),
             texts: file.texts,
+            images: file.images,
             calls: Mutex::default(),
             delay: Mutex::default(),
         })
@@ -184,7 +203,17 @@ fn entry(source: FixtureSource) -> Entry {
         can_chapter: !source.chapters.is_empty(),
         can_resolve_image: false,
         can_text_chapter: !source.text_chapters.is_empty(),
-        image_header_names: source.image_headers.clone(),
+        image_header_names: source
+            .image_headers
+            .iter()
+            .chain(source.image_header_values.keys())
+            .cloned()
+            .collect(),
+        image_headers: source
+            .image_header_values
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
     };
     Entry { descriptor, source }
 }
@@ -305,7 +334,51 @@ impl SourceHost for FixtureHost {
                 url: url.clone(),
             });
         }
-        loopback_get(url, headers, max_bytes, timeout)
+        let (status, content_type, body) = loopback_get(url, headers, max_bytes, timeout)?;
+        Ok(TextResponse {
+            status,
+            content_type,
+            text: String::from_utf8(body).map_err(|_| HostError::new("PARSE", "响应不是文本"))?,
+            url: url.clone(),
+        })
+    }
+
+    fn fetch_image(
+        &self,
+        source: &str,
+        url: &Url,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<ImageResponse, HostError> {
+        if let Ok(mut calls) = self.calls.lock() {
+            *calls.entry("fetch_image".to_owned()).or_default() += 1;
+        }
+        if let Some(image) = self.images.get(url.as_str()) {
+            let bytes = hex::decode(&image.hex)
+                .map_err(|_| HostError::new("CONFIG", "夹具里的图片不是十六进制"))?;
+            if bytes.len() > max_bytes {
+                return Err(HostError::new("LIMIT", "图片超过上限"));
+            }
+            return Ok(ImageResponse {
+                status: image.status,
+                content_type: image.content_type.clone(),
+                bytes,
+            });
+        }
+        let headers = self
+            .entries
+            .lock()
+            .map_err(|_| HostError::new("STORAGE", "夹具不可用"))?
+            .iter()
+            .find(|entry| entry.source.key == source)
+            .map(|entry| entry.descriptor.image_headers.clone())
+            .ok_or_else(|| HostError::new("CONFIG", "没有这个源"))?;
+        let (status, content_type, bytes) = loopback_get(url, &headers, max_bytes, timeout)?;
+        Ok(ImageResponse {
+            status,
+            content_type,
+            bytes,
+        })
     }
 }
 
@@ -315,7 +388,7 @@ fn loopback_get(
     headers: &[(String, String)],
     max_bytes: usize,
     timeout: Duration,
-) -> Result<TextResponse, HostError> {
+) -> Result<(u16, String, Vec<u8>), HostError> {
     let network = |what: &str| HostError::new("NETWORK", what.to_owned());
     let loopback = url.scheme() == "http"
         && match url.host() {
@@ -365,7 +438,7 @@ fn loopback_get(
     let head = String::from_utf8_lossy(&raw[..split]).into_owned();
     let body = &raw[split + 4..];
     if body.len() > max_bytes {
-        return Err(HostError::new("LIMIT", "文本超过上限"));
+        return Err(HostError::new("LIMIT", "响应超过上限"));
     }
     let mut lines = head.lines();
     let status = lines
@@ -378,13 +451,7 @@ fn loopback_get(
         .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
         .map(|(_, value)| value.trim().to_owned())
         .unwrap_or_default();
-    Ok(TextResponse {
-        status,
-        content_type,
-        text: String::from_utf8(body.to_vec())
-            .map_err(|_| HostError::new("PARSE", "响应不是文本"))?,
-        url: url.clone(),
-    })
+    Ok((status, content_type, body.to_vec()))
 }
 
 #[cfg(test)]

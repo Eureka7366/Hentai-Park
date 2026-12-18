@@ -64,11 +64,13 @@ export function demoFixture(origin) {
  * `web` 是前端构建目录；给了就由演示后台一并提供页面。
  * @returns {Promise<{ url: string, admin: (method: string, route: string, body?: unknown) => Promise<{ status: number, body: any }>, stop: () => Promise<void> }>}
  */
-export async function startDemoBackend({ fixture, listen = "127.0.0.1:0", binary = demoBinary(), startTimeoutSeconds = 30, web = null }) {
+export async function startDemoBackend({ fixture, listen = "127.0.0.1:0", binary = demoBinary(), startTimeoutSeconds = 30, web = null, thumbs = false }) {
   const workdir = mkdtempSync(path.join(tmpdir(), "park-backend-demo-"));
   const fixturePath = path.join(workdir, "fixture.json");
   writeFileSync(fixturePath, JSON.stringify(fixture));
-  const child = spawn(binary, ["--fixture", fixturePath, "--listen", listen, ...(web ? ["--web", web] : [])], {
+  // thumbs 为真时打开封面小图，文件放在这次运行的临时目录里。
+  const extra = [...(web ? ["--web", web] : []), ...(thumbs ? ["--thumbs", path.join(workdir, "thumbs")] : [])];
+  const child = spawn(binary, ["--fixture", fixturePath, "--listen", listen, ...extra], {
     env: { ...process.env, PARK_BACKEND_DATABASE_URL: "", PARK_BACKEND_ADMIN_TOKEN: DEMO_ADMIN_TOKEN },
     stdio: ["ignore", "pipe", "inherit"],
   });

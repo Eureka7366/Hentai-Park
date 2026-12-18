@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
-import { ApiError, open, pages, playUrl, reportBroken, sendEvents } from "../api";
+import { ApiError, open, pages, playUrl, reportBroken, sendEvents, text } from "../api";
 import { flipFavourite } from "../components/Grid";
 import { Notice, Spinner } from "../components/Status";
 import { type Route, closeItem, tabHref, useStorage } from "../hooks";
@@ -8,7 +8,7 @@ import { Icon } from "../icons";
 import { KIND_LABELS, REGION_LABELS, categoryLabel, formatDuration } from "../labels";
 import { recordEngaged, recordOpen } from "../profile";
 import { addHistory, getSettings, isFavourite } from "../storage";
-import type { Opened, PageList } from "../types";
+import type { Opened, PageList, TextChapter } from "../types";
 import { attach } from "../video";
 
 /** 作品详情：盖在列表上面。能直接播就直接播，不能就嵌源站播放器，再不行给去源站的链接。 */
@@ -89,7 +89,14 @@ export function Detail({ id, route }: { id: number; route: Route }) {
         {error && <Notice title="打不开这条内容" detail={error} action={{ label: "重试", run: () => setAttempt((n) => n + 1) }} />}
         {item && !error && (
           <>
-            <Stage key={`${item.id}:${episode}:${attempt}`} item={item} episode={episode} onEngaged={markEngaged} onReload={() => setAttempt((n) => n + 1)} />
+            <Stage
+              key={`${item.id}:${episode}:${attempt}`}
+              item={item}
+              episode={episode}
+              onEpisode={setEpisode}
+              onEngaged={markEngaged}
+              onReload={() => setAttempt((n) => n + 1)}
+            />
             <section class="detail-info">
               <h1>{item.title}</h1>
               <p class="detail-meta">
@@ -109,7 +116,7 @@ export function Detail({ id, route }: { id: number; route: Route }) {
                       aria-pressed={episode ? episode === entry.id : index === 0}
                       onClick={() => setEpisode(entry.id)}
                     >
-                      {entry.title || `第 ${index + 1} 集`}
+                      {entry.title || (item.kind === "video" || item.kind === "voice" ? `第 ${index + 1} 集` : `第 ${index + 1} 章`)}
                     </button>
                   ))}
                 </nav>
@@ -138,7 +145,13 @@ export function Detail({ id, route }: { id: number; route: Route }) {
   );
 }
 
-function Stage(props: { item: Opened; episode: string; onEngaged: () => void; onReload: () => void }) {
+function Stage(props: {
+  item: Opened;
+  episode: string;
+  onEpisode: (id: string) => void;
+  onEngaged: () => void;
+  onReload: () => void;
+}) {
   const { item } = props;
   const watch = item.watch;
   if (watch.way === "embed") {
@@ -162,7 +175,7 @@ function Stage(props: { item: Opened; episode: string; onEngaged: () => void; on
     return (
       <div class="stage">
         <div class="stage-external">
-          <img src={item.cover.url} alt="" referrerpolicy="no-referrer" />
+          {item.cover.url && <img src={item.cover.url} alt="" referrerpolicy="no-referrer" />}
           <div class="stage-external-panel">
             <p>这条内容在这里播不了。</p>
             {watch.url ? (
@@ -184,6 +197,9 @@ function Stage(props: { item: Opened; episode: string; onEngaged: () => void; on
         <Notice title="暂时取不到播放地址" detail={watch.error} action={{ label: "重试", run: props.onReload }} />
       </div>
     );
+  }
+  if ("text_url" in watch) {
+    return <TextReader item={item} chapter={props.episode} onChapter={props.onEpisode} onEngaged={props.onEngaged} />;
   }
   if ("pages_url" in watch) return <Reader item={item} chapter={props.episode} onEngaged={props.onEngaged} />;
   return <Player item={item} watch={watch} onEngaged={props.onEngaged} onReload={props.onReload} />;
@@ -234,7 +250,7 @@ function Player(props: {
         playsInline
         autoPlay
         preload="metadata"
-        poster={item.cover.url}
+        poster={item.cover.url || undefined}
         onTimeUpdate={onTime}
       />
       {state === "repairing" && <Spinner label="正在重新取播放地址" />}
@@ -248,6 +264,105 @@ function Player(props: {
         </Notice>
       )}
     </div>
+  );
+}
+
+/** 小说阅读：一章正文，上下章切换。读到中段算看进去了。 */
+function TextReader(props: { item: Opened; chapter: string; onChapter: (id: string) => void; onEngaged: () => void }) {
+  const { item } = props;
+  const [chapter, setChapter] = useState<TextChapter | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const middle = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setError(null);
+    text(item.id, props.chapter, controller.signal).then(setChapter, (reason: unknown) => {
+      if (reason instanceof DOMException && reason.name === "AbortError") return;
+      setError(
+        reason instanceof ApiError
+          ? reason.status === 404
+            ? "这一章不能在这里显示。"
+            : reason.message
+          : "加载失败",
+      );
+    });
+    return () => controller.abort();
+  }, [item.id, props.chapter, attempt]);
+
+  useEffect(() => {
+    if (!middle.current) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        props.onEngaged();
+        observer.disconnect();
+      }
+    });
+    observer.observe(middle.current);
+    return () => observer.disconnect();
+  }, [chapter]);
+
+  if (error) {
+    return (
+      <div class="text-reader">
+        <Notice title="正文取不到" detail={error} action={{ label: "重试", run: () => setAttempt((n) => n + 1) }}>
+          {item.source_url && (
+            <a class="button" href={item.source_url} target="_blank" rel="noopener noreferrer">
+              去源站看
+            </a>
+          )}
+        </Notice>
+      </div>
+    );
+  }
+  if (!chapter) {
+    return (
+      <div class="text-reader">
+        <Spinner />
+      </div>
+    );
+  }
+  const index = Math.max(
+    0,
+    item.episodes.findIndex((entry) => entry.id === chapter.chapter),
+  );
+  const previous = item.episodes[index - 1];
+  const next = item.episodes[index + 1];
+  const heading = chapter.title || item.episodes[index]?.title || "";
+  const half = Math.floor(chapter.paragraphs.length / 2);
+  return (
+    <article class="text-reader" lang={item.language || undefined}>
+      {heading && heading !== item.title && <h2 class="text-reader-title">{heading}</h2>}
+      {chapter.paragraphs.map((paragraph, at) => (
+        <p key={at} ref={at === half ? middle : undefined}>
+          {paragraph}
+        </p>
+      ))}
+      {chapter.truncated && (
+        <p class="text-reader-note">
+          这一章太长，这里只收了前面的部分。
+          {item.source_url && (
+            <a href={item.source_url} target="_blank" rel="noopener noreferrer">
+              去源站看全文
+            </a>
+          )}
+        </p>
+      )}
+      {(previous || next) && (
+        <nav class="text-reader-nav" aria-label="章节">
+          <button type="button" class="button" disabled={!previous} onClick={() => previous && props.onChapter(previous.id)}>
+            上一章
+          </button>
+          <span>
+            {index + 1} / {item.episodes.length}
+          </span>
+          <button type="button" class="button is-primary" disabled={!next} onClick={() => next && props.onChapter(next.id)}>
+            下一章
+          </button>
+        </nav>
+      )}
+    </article>
   );
 }
 

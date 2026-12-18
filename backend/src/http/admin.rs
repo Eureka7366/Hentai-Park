@@ -10,6 +10,7 @@ use axum::{
 use http::header;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
@@ -25,10 +26,12 @@ use crate::{
         self,
         sources::{CapabilityRow, SourceRow},
     },
+    thumbs::{self, ThumbError},
 };
 
 /// 管理接口里一次手动抓取最多翻几页，保证在请求时限内结束。
 const MAX_MANUAL_PAGES: u32 = 3;
+const MAX_MANUAL_THUMBS: usize = 500;
 
 impl From<CrawlError> for ApiError {
     fn from(error: CrawlError) -> Self {
@@ -230,6 +233,38 @@ pub async fn crawl(
     let task = tokio::spawn(async move { crawl::crawl_source(&state, &key, pages).await });
     let outcome = task.await.map_err(|_| ApiError::internal())??;
     Ok(Json(to_json(&outcome)?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThumbnailsBody {
+    /// 这次最多做几张（1–500）。
+    limit: Option<usize>,
+}
+
+/// 立即给一个源做一批封面小图。一张一张地取，做完才返回。
+pub async fn thumbnails(
+    _: Admin,
+    State(state): State<AppState>,
+    ApiPath(key): ApiPath<String>,
+    ApiJson(body): ApiJson<ThumbnailsBody>,
+) -> Result<Json<Value>, ApiError> {
+    let limit = body.limit.unwrap_or(50).clamp(1, MAX_MANUAL_THUMBS);
+    let task = tokio::spawn(async move {
+        thumbs::round(&state, Some(&key), limit, &CancellationToken::new()).await
+    });
+    match task.await.map_err(|_| ApiError::internal())? {
+        Ok(round) => Ok(Json(to_json(&round)?)),
+        Err(ThumbError::Disabled) => Err(ApiError::conflict(
+            "thumbnails_disabled",
+            "这台后台没有打开封面小图",
+        )),
+        Err(ThumbError::Database(error)) => Err(error.into()),
+        Err(error) => {
+            tracing::warn!(%error, "做封面小图失败");
+            Err(ApiError::internal())
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use super::{unwrap_reply, HostError, SourceDescriptor, SourceHost, TextResponse};
+use super::{unwrap_reply, HostError, ImageResponse, SourceDescriptor, SourceHost, TextResponse};
 
 /// 仓库本体的版本，用来核对插件的 `minAppVersion`。
 pub const APP_VERSION: &str = env!("PARK_APP_VERSION");
@@ -285,6 +285,50 @@ impl SourceHost for CatalogHost {
         max_bytes: usize,
         timeout: Duration,
     ) -> Result<TextResponse, HostError> {
+        let response = self.get(source, url, headers, max_bytes, timeout)?;
+        let text = String::from_utf8(response.body.to_vec())
+            .map_err(|_| HostError::new("PARSE", "响应不是文本"))?;
+        Ok(TextResponse {
+            status: response.status.as_u16(),
+            content_type: content_type(&response.headers),
+            text,
+            url: response.url,
+        })
+    }
+
+    fn fetch_image(
+        &self,
+        source: &str,
+        url: &Url,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<ImageResponse, HostError> {
+        let headers = self
+            .descriptors
+            .iter()
+            .find(|descriptor| descriptor.key == source)
+            .map(|descriptor| descriptor.image_headers.clone())
+            .ok_or_else(|| HostError::new("CONFIG", "没有这个源"))?;
+        let response = self.get(source, url, &headers, max_bytes, timeout)?;
+        Ok(ImageResponse {
+            status: response.status.as_u16(),
+            content_type: content_type(&response.headers),
+            bytes: response.body.to_vec(),
+        })
+    }
+}
+
+impl CatalogHost {
+    /// 向源站发一个 GET，读回不超过 `max_bytes` 的响应。后台自己向源站取东西只有这一个口子，
+    /// 用它的只有上面两个方法：读播放清单文本，和取封面图。
+    fn get(
+        &self,
+        source: &str,
+        url: &Url,
+        headers: &[(String, String)],
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<park_net::Response, HostError> {
         let session = self
             .sessions
             .partition(source, Purpose::ExternalImage)
@@ -307,8 +351,7 @@ impl SourceHost for CatalogHost {
         };
         let unavailable = || HostError::new("STORAGE", "网络运行时不可用");
         let io = self.io.lock().map_err(|_| unavailable())?;
-        let response = io
-            .as_ref()
+        io.as_ref()
             .ok_or_else(unavailable)?
             .block_on(self.transport.execute(
                 &session,
@@ -318,22 +361,16 @@ impl SourceHost for CatalogHost {
                 timeout,
                 &self.cancel,
             ))
-            .map_err(net_error)?;
-        let content_type = response
-            .headers
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let text = String::from_utf8(response.body.to_vec())
-            .map_err(|_| HostError::new("PARSE", "响应不是文本"))?;
-        Ok(TextResponse {
-            status: response.status.as_u16(),
-            content_type,
-            text,
-            url: response.url,
-        })
+            .map_err(net_error)
     }
+}
+
+fn content_type(headers: &HeaderMap) -> String {
+    headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn confirm_adult(root: &Path) -> Result<(), HostError> {

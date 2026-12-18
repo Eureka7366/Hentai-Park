@@ -34,6 +34,12 @@ pub struct Config {
     pub crawl_interval: Option<Duration>,
     pub crawl_pages: u32,
     pub host_concurrency: usize,
+    /// 每轮抓取之后最多做几张封面小图；0 表示不自动做。
+    pub thumbs_per_round: usize,
+    /// 封面小图最多占多少磁盘（MiB）。
+    pub thumbs_max_mb: u64,
+    /// 给所有作品都存小图，而不只是浏览器取不到封面的那些。
+    pub thumbs_all: bool,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -143,6 +149,9 @@ impl Config {
             crawl_interval,
             crawl_pages: number("PARK_BACKEND_CRAWL_PAGES", 1, 1, 5)? as u32,
             host_concurrency: number("PARK_BACKEND_HOST_CONCURRENCY", 4, 1, 32)? as usize,
+            thumbs_per_round: number("PARK_BACKEND_THUMBS_PER_ROUND", 200, 0, 5000)? as usize,
+            thumbs_max_mb: number("PARK_BACKEND_THUMBS_MAX_MB", 2048, 16, 1_000_000)?,
+            thumbs_all: flag("PARK_BACKEND_THUMBS_ALL")?,
         })
     }
 }
@@ -180,6 +189,9 @@ mod tests {
         assert_eq!(config.crawl_pages, 1);
         assert!(!config.adult_confirmed);
         assert_eq!(config.proxy, None);
+        // 封面小图默认只给浏览器取不到封面的作品做，并且有磁盘上限。
+        assert!(!config.thumbs_all);
+        assert_eq!((config.thumbs_per_round, config.thumbs_max_mb), (200, 2048));
     }
 
     #[test]
@@ -224,6 +236,13 @@ mod tests {
         assert!(with(&[("PARK_BACKEND_CRAWL_INTERVAL_SECS", "60")]).is_err());
         assert!(with(&[("PARK_BACKEND_CRAWL_PAGES", "9")]).is_err());
         assert!(with(&[("PARK_BACKEND_LISTEN", "8787")]).is_err());
+        assert!(with(&[("PARK_BACKEND_THUMBS_MAX_MB", "1")]).is_err());
+        assert_eq!(
+            with(&[("PARK_BACKEND_THUMBS_PER_ROUND", "0")])
+                .unwrap()
+                .thumbs_per_round,
+            0
+        );
         assert!(with(&[("PARK_BACKEND_ADULT_CONFIRMED", "maybe")]).is_err());
         assert!(
             with(&[("PARK_BACKEND_ADULT_CONFIRMED", "1")])

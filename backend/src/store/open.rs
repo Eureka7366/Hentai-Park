@@ -1,4 +1,4 @@
-//! 打开作品时用到的缓存：源站页面地址与分集目录、漫画一话的图片地址清单。
+//! 打开作品时用到的缓存：源站页面地址与分集目录、漫画一话的图片地址清单、小说一章的正文。
 //! 都只有地址和文字，所有人共用。
 
 use serde::{Deserialize, Serialize};
@@ -121,5 +121,63 @@ pub async fn purge_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
         .execute(pool)
         .await?
         .rows_affected();
-    Ok(details + pages)
+    let texts = sqlx::query("delete from text_chapters where expires_at < now()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(details + pages + texts)
+}
+
+/// 小说的一章。
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct TextRow {
+    pub item_id: i64,
+    pub chapter: String,
+    pub title: String,
+    pub paragraphs: Json<Vec<String>>,
+    pub truncated: bool,
+    pub fetched_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+}
+
+pub async fn text(
+    pool: &PgPool,
+    item_id: i64,
+    chapter: &str,
+) -> Result<Option<TextRow>, sqlx::Error> {
+    sqlx::query_as(
+        "select * from text_chapters where item_id = $1 and chapter = $2 and expires_at > now()",
+    )
+    .bind(item_id)
+    .bind(chapter)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn put_text(
+    pool: &PgPool,
+    item_id: i64,
+    chapter: &str,
+    title: &str,
+    paragraphs: &[String],
+    truncated: bool,
+    expires_at: OffsetDateTime,
+) -> Result<TextRow, sqlx::Error> {
+    sqlx::query_as(
+        "insert into text_chapters (item_id, chapter, title, paragraphs, truncated, fetched_at, expires_at)
+         values ($1, $2, $3, $4, $5, now(), $6)
+         on conflict (item_id, chapter) do update set
+             title = excluded.title, paragraphs = excluded.paragraphs,
+             truncated = excluded.truncated,
+             fetched_at = excluded.fetched_at, expires_at = excluded.expires_at
+         returning *",
+    )
+    .bind(item_id)
+    .bind(chapter)
+    .bind(title)
+    .bind(Json(paragraphs))
+    .bind(truncated)
+    .bind(expires_at)
+    .fetch_one(pool)
+    .await
 }

@@ -12,7 +12,8 @@ import { type Attached, attach } from "../video";
 /** 封面的显示比例：知道就用真实的，否则按形态给一个常见值。限制在合理范围内。 */
 export function tileAspect(tile: TileData): number {
   const known = tile.cover.aspect;
-  const aspect = known && known > 0 ? known : tile.kind === "comic" ? 0.72 : 16 / 9;
+  const upright = tile.kind === "comic" || tile.kind === "novel";
+  const aspect = known && known > 0 && tile.cover.url ? known : upright ? 0.72 : 16 / 9;
   return Math.min(1.9, Math.max(0.68, aspect));
 }
 
@@ -92,7 +93,12 @@ export function Tile({ tile, href, onMenu }: Props) {
     <article class="tile" ref={root} onMouseEnter={enter} onMouseLeave={leave}>
       <a class="tile-link" href={href} aria-label={tile.title}>
         <div class="tile-cover" style={{ aspectRatio: String(tileAspect(tile)) }}>
-          {coverFailed ? (
+          {!tile.cover.url && tile.kind === "novel" ? (
+            // 没有封面的小说：用书名做一张文字封面。
+            <div class="tile-cover-text" aria-hidden="true">
+              <span>{tile.title}</span>
+            </div>
+          ) : coverFailed || !tile.cover.url ? (
             <div class="tile-cover-missing" aria-hidden="true">
               {KIND_LABELS[tile.kind]}
             </div>

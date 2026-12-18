@@ -167,6 +167,9 @@ async fn run() -> Result<(), String> {
         config.admin_token.as_deref(),
         Settings {
             host_concurrency: config.host_concurrency,
+            thumbs_dir: Some(config.data_dir.join("thumbs")),
+            thumbs_all: config.thumbs_all,
+            thumbs_max_bytes: config.thumbs_max_mb * 1024 * 1024,
             ..Settings::default()
         },
         tag_book,
@@ -186,6 +189,7 @@ async fn run() -> Result<(), String> {
         jobs::Schedule {
             crawl_interval: config.crawl_interval,
             crawl_pages: config.crawl_pages,
+            thumbs_per_round: config.thumbs_per_round,
         },
         shutdown.clone(),
     ));

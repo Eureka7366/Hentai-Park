@@ -58,16 +58,19 @@ text_enum! {
         Video => "video",
         Audio => "audio",
         Image => "image",
+        /// 小说正文。由后台自己发给浏览器，不靠直连，所以和浏览器类别无关。
+        Text => "text",
     }
 }
 
 impl Part {
-    /// 作品类型对应的正片部分。小说正文由后台自己发，不走直连，所以没有对应项。
+    /// 作品类型对应的正片部分。
     pub fn for_media_kind(media_kind: &str) -> Option<Self> {
         match media_kind {
             "video" => Some(Self::Video),
             "voice" => Some(Self::Audio),
             "comic" => Some(Self::Image),
+            "novel" => Some(Self::Text),
             _ => None,
         }
     }
@@ -208,6 +211,7 @@ mod tests {
         assert!(category_in_scope("jav"));
         assert!(!category_in_scope("tavern"));
         assert_eq!(Part::for_media_kind("voice"), Some(Part::Audio));
-        assert_eq!(Part::for_media_kind("novel"), None);
+        assert_eq!(Part::for_media_kind("novel"), Some(Part::Text));
+        assert_eq!(Part::for_media_kind("game"), None);
     }
 }

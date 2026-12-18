@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::{
     hls::{self, Playlist},
     host::{HostError, SourceDescriptor, SourceHost},
-    model::{ClientClass, Format, Outcome, Part, SampleKind, SourceStatus, Way},
+    model::{ClientClass, Confidence, Format, Outcome, Part, SampleKind, SourceStatus, Way},
     play,
     state::AppState,
     store::{
@@ -108,6 +108,7 @@ pub async fn create_run(
     if rows.is_empty() {
         return Err(ProbeError::NoItems);
     }
+    let first = rows[0].clone();
 
     let mut samples = Vec::new();
     let mut notes = Vec::new();
@@ -131,7 +132,14 @@ pub async fn create_run(
         samples.extend(found);
         notes.extend(problems);
     }
-    if !samples.iter().any(|sample| sample.kind != SampleKind::Page) {
+    if Part::for_media_kind(&source.kind) == Some(Part::Text) {
+        // 小说的正文由后台取来再发，和浏览器无关：这里确认插件真的给得出正文就行。
+        // 封面（如果有）照常交给浏览器测。
+        if let Err(problem) = text_check(state, &descriptor, &first).await {
+            notes.push(problem);
+            return Err(ProbeError::NoSamples(notes));
+        }
+    } else if !samples.iter().any(|sample| sample.kind != SampleKind::Page) {
         return Err(ProbeError::NoSamples(notes));
     }
 
@@ -299,11 +307,48 @@ pub async fn preview(state: &AppState, run: &RunRow) -> Result<Vec<NewCapability
             })
         })
         .collect();
-    Ok(classify::classify(
-        Part::for_media_kind(&source.kind),
-        page_samples,
-        &observations,
-    ))
+    if Part::for_media_kind(&source.kind) != Some(Part::Text) {
+        return Ok(classify::classify(
+            Part::for_media_kind(&source.kind),
+            page_samples,
+            &observations,
+        ));
+    }
+    // 小说：封面按浏览器测到的算；正文由后台发，发起检查时已经确认过取得到，
+    // 所以三类浏览器都能看。
+    let mut rows = classify::classify(None, page_samples, &observations);
+    rows.extend(ClientClass::ALL.iter().map(|&client_class| NewCapability {
+        part: Part::Text,
+        client_class,
+        way: Way::Direct,
+        confidence: Confidence::Verified,
+        playlist_only: false,
+        tested: 1,
+        passed: 1,
+        evidence: json!({"served_by": "backend"}),
+    }));
+    Ok(rows)
+}
+
+/// 确认一个小说源给得出正文：取样本作品第一章，要有内容。失败时返回原因。
+async fn text_check(
+    state: &AppState,
+    descriptor: &SourceDescriptor,
+    item: &ItemRow,
+) -> Result<(), String> {
+    let id = &item.source_item_id;
+    if !descriptor.can_text_chapter {
+        return Err(format!("{id}: 这个源没有取正文的方法"));
+    }
+    let chapter = match crate::open::detail(state, item).await {
+        Ok(detail) => detail.chapters.0.first().map(|chapter| chapter.id.clone()),
+        Err(_) => None,
+    }
+    .unwrap_or_else(|| crate::open::SINGLE_CHAPTER.to_owned());
+    crate::open::fetch_text(state, &descriptor.key, id, &chapter)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{id}: textChapter {error}"))
 }
 
 /// 一次写入能力表的结果。

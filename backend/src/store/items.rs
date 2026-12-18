@@ -56,6 +56,11 @@ pub struct ItemRow {
     pub hot_seen_at: Option<OffsetDateTime>,
     #[serde(skip)]
     pub shuffle: f32,
+    /// 封面小图的状态：空、`ready` 或 `failed`。
+    pub thumb_state: String,
+    pub thumb_bytes: i32,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub thumb_tried_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub first_seen_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -69,6 +74,8 @@ pub struct FeedRow {
     pub item: ItemRow,
     pub way: String,
     pub confidence: String,
+    /// 这类浏览器能直接向源站取封面。
+    pub cover_direct: bool,
 }
 
 /// 写入一页作品，返回（本页条数，其中新增的条数）。
@@ -94,6 +101,11 @@ pub async fn upsert(
                  category = excluded.category,
                  title = excluded.title,
                  subtitle = excluded.subtitle,
+                 -- 封面换了，原来的小图就不算数了。
+                 thumb_state = case when items.cover_url = excluded.cover_url
+                                    then items.thumb_state else '' end,
+                 thumb_bytes = case when items.cover_url = excluded.cover_url
+                                    then items.thumb_bytes else 0 end,
                  cover_url = excluded.cover_url,
                  cover_aspect = excluded.cover_aspect,
                  duration_seconds = excluded.duration_seconds,
@@ -196,6 +208,8 @@ pub struct FeedQuery<'a> {
 
 /// 一条作品对某类浏览器可见的条件：源已准入，封面能直连，正片有看法。
 /// 参数 `$1` 是浏览器类别。所有面向用户的列表都从这里取，保证口径一致。
+/// 当前这类浏览器看得到的作品：源已准入，正片有看法，并且有封面可以显示——
+/// 浏览器能直接向源站取，或者后台存了一份封面小图。小说可以没有封面（显示文字封面）。
 const VISIBLE: &str = "
          from items i
          join sources s
@@ -205,19 +219,24 @@ const VISIBLE: &str = "
            on body.source_key = i.source_key
           and body.client_class = $1
           and body.part = case i.media_kind
-                when 'video' then 'video' when 'voice' then 'audio' when 'comic' then 'image' end
+                when 'video' then 'video' when 'voice' then 'audio' when 'comic' then 'image'
+                when 'novel' then 'text' end
           and body.way <> 'hidden'
-         join source_capabilities cover
+         left join source_capabilities cover
            on cover.source_key = i.source_key
           and cover.client_class = $1
           and cover.part = 'cover'
-          and cover.way = 'direct'
-         where i.cover_url <> ''";
+         where (i.media_kind = 'novel'
+                or (i.cover_url <> '' and (cover.way = 'direct' or i.thumb_state = 'ready')))";
+
+/// 列表查询取的列：作品、正片的看法、封面能不能直连。
+const ROW: &str =
+    "i.*, body.way, body.confidence, (cover.way is not distinct from 'direct') as cover_direct";
 
 /// 最新列表：按最近见到的时间倒序。只包含当前这类浏览器看得到的作品。
 pub async fn feed(pool: &PgPool, query: &FeedQuery<'_>) -> Result<Vec<FeedRow>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "select i.*, body.way, body.confidence {VISIBLE}
+        "select {ROW} {VISIBLE}
            and ($2::text is null or i.category = $2)
            and (not $3 or body.way in ('direct', 'embed'))
            and ($4::timestamptz is null or (i.last_seen_at, i.id) < ($4, $5))
@@ -241,6 +260,7 @@ pub struct CandidateRow {
     pub item: ItemRow,
     pub way: String,
     pub confidence: String,
+    pub cover_direct: bool,
     pub opens: i64,
     pub likes: i64,
 }
@@ -279,7 +299,7 @@ pub async fn candidates(
            and (not $4 or body.way in ('direct', 'embed'))
            and (not $5 or (i.media_kind = 'video' and body.way = 'direct'))";
     sqlx::query_as(&format!(
-        "select i.*, body.way, body.confidence,
+        "select {ROW},
                 coalesce(st.opens, 0) as opens, coalesce(st.likes, 0) as likes
          from unnest($2::text[]) as c (category)
          cross join lateral (
@@ -300,7 +320,12 @@ pub async fn candidates(
            on body.source_key = i.source_key
           and body.client_class = $1
           and body.part = case i.media_kind
-                when 'video' then 'video' when 'voice' then 'audio' when 'comic' then 'image' end
+                when 'video' then 'video' when 'voice' then 'audio' when 'comic' then 'image'
+                when 'novel' then 'text' end
+         left join source_capabilities cover
+           on cover.source_key = i.source_key
+          and cover.client_class = $1
+          and cover.part = 'cover'
          left join item_stats st on st.item_id = i.id"
     ))
     .bind(query.client_class.as_str())
@@ -363,7 +388,7 @@ pub struct SearchQuery<'a> {
 /// 搜索：标题包含，或带这个标签。热门榜上的和站内打开多的排前面。
 pub async fn search(pool: &PgPool, query: &SearchQuery<'_>) -> Result<Vec<FeedRow>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "select i.*, body.way, body.confidence {VISIBLE}
+        "select {ROW} {VISIBLE}
            and (i.title ilike $2 escape '\\' or i.tags && $3)
            and ($4::text is null or i.category = $4)
          order by (i.tags && $3) desc, i.hot_rank nulls last,
@@ -387,13 +412,11 @@ pub async fn visible_by_ids(
     client_class: ClientClass,
     ids: &[i64],
 ) -> Result<Vec<FeedRow>, sqlx::Error> {
-    sqlx::query_as(&format!(
-        "select i.*, body.way, body.confidence {VISIBLE} and i.id = any($2)"
-    ))
-    .bind(client_class.as_str())
-    .bind(ids)
-    .fetch_all(pool)
-    .await
+    sqlx::query_as(&format!("select {ROW} {VISIBLE} and i.id = any($2)"))
+        .bind(client_class.as_str())
+        .bind(ids)
+        .fetch_all(pool)
+        .await
 }
 
 /// 记一批打开和喜欢。只给目录里有的作品记，编号不存在的悄悄略过。
@@ -522,6 +545,79 @@ pub async fn latest_crawls(pool: &PgPool) -> Result<Vec<CrawlRow>, sqlx::Error> 
              source_key, feed_key, page, status, seen, added, filtered, error_code, error_message, finished_at
          from crawl_runs order by source_key, finished_at desc, id desc",
     )
+    .fetch_all(pool)
+    .await
+}
+
+/// 还没有封面小图、又需要一张的作品：源已准入，而且至少有一类浏览器取不到它的封面
+/// （`all` 为真时不看这一条，所有作品都要）。
+/// 热门榜上的和最近见到的优先。取过但失败的，过了 `retry_days` 天再试。
+pub async fn thumb_targets(
+    pool: &PgPool,
+    source_key: Option<&str>,
+    all: bool,
+    retry_days: i32,
+    limit: i64,
+) -> Result<Vec<ItemRow>, sqlx::Error> {
+    sqlx::query_as(
+        "select i.* from items i
+         join sources s
+           on s.key = i.source_key
+          and s.status = 'admitted' and s.present and s.eligibility = 'ok'
+         where i.cover_url <> ''
+           and ($1::text is null or i.source_key = $1)
+           and (i.thumb_state = ''
+                or (i.thumb_state = 'failed'
+                    and i.thumb_tried_at < now() - make_interval(days => $2)))
+           and ($4 or exists (select 1 from source_capabilities c
+                       where c.source_key = i.source_key and c.part = 'cover' and c.way = 'hidden'))
+         order by i.hot_rank nulls last, i.last_seen_at desc, i.id desc
+         limit $3",
+    )
+    .bind(source_key)
+    .bind(retry_days)
+    .bind(limit)
+    .bind(all)
+    .fetch_all(pool)
+    .await
+}
+
+/// 记下一张封面小图的结果。`bytes` 为 `None` 表示没做成。
+pub async fn set_thumb(pool: &PgPool, id: i64, bytes: Option<usize>) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "update items set thumb_state = $2, thumb_bytes = $3, thumb_tried_at = now() where id = $1",
+    )
+    .bind(id)
+    .bind(if bytes.is_some() { "ready" } else { "failed" })
+    .bind(bytes.unwrap_or(0).min(i32::MAX as usize) as i32)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+/// 磁盘上所有封面小图加起来的字节数。
+pub async fn thumb_total_bytes(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "select coalesce(sum(thumb_bytes), 0)::bigint from items where thumb_state = 'ready'",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// 不再需要小图的作品：源不是准入状态了，或者封面地址换了之后被清空。
+/// 把它们的状态清掉并返回编号，调用方据此删文件。
+pub async fn release_stale_thumbs(pool: &PgPool, limit: i64) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "update items set thumb_state = '', thumb_bytes = 0
+         where id in (
+             select i.id from items i join sources s on s.key = i.source_key
+             where i.thumb_state = 'ready'
+               and (s.status <> 'admitted' or not s.present or s.eligibility <> 'ok'
+                    or i.cover_url = '')
+             limit $1)
+         returning id",
+    )
+    .bind(limit)
     .fetch_all(pool)
     .await
 }

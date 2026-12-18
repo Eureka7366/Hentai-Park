@@ -1,7 +1,8 @@
 //! 数据捕获沿用仓库的站点插件。这里是后台与插件运行时之间唯一的接口。
 //!
-//! 后台只通过它做三件事：列出插件、调用插件方法（取列表、详情、播放地址）、
-//! 读取一段播放清单文本。接口里没有“取媒体内容”这一项。
+//! 后台只通过它做四件事：列出插件、调用插件方法（取列表、详情、播放地址、小说正文）、
+//! 读取一段播放清单文本、取一张封面图（只用来做封面小图）。
+//! 接口里没有“取视频、音频”这一项。
 
 pub mod catalog;
 #[cfg(feature = "demo")]
@@ -45,6 +46,14 @@ pub struct TextResponse {
     pub url: Url,
 }
 
+/// 一张图片的原始字节。
+#[derive(Clone, Debug)]
+pub struct ImageResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
 pub trait SourceHost: Send + Sync + 'static {
     /// 当前插件包里的全部插件。
     fn sources(&self) -> Result<Vec<SourceDescriptor>, HostError>;
@@ -67,6 +76,16 @@ pub trait SourceHost: Send + Sync + 'static {
         max_bytes: usize,
         timeout: Duration,
     ) -> Result<TextResponse, HostError>;
+
+    /// 取一张封面图。带上插件声明的图片请求头；超过 `max_bytes` 时失败，不会把内容读完。
+    /// 只有做封面小图的地方调用它。
+    fn fetch_image(
+        &self,
+        source: &str,
+        url: &Url,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<ImageResponse, HostError>;
 }
 
 /// 插件清单里后台用得到的部分。
@@ -93,6 +112,8 @@ pub struct SourceDescriptor {
     pub can_text_chapter: bool,
     /// 插件声明的图片请求头的名字。只记名字：它说明封面和图片可能需要来路。
     pub image_header_names: Vec<String>,
+    /// 这些请求头的值。只留在内存里，取封面图时带上；不进数据库，也不给浏览器。
+    pub image_headers: Vec<(String, String)>,
 }
 
 impl SourceDescriptor {
@@ -138,6 +159,17 @@ impl SourceDescriptor {
             image_header_names: manifest["imageHeaders"]
                 .as_object()
                 .map(|headers| headers.keys().cloned().collect())
+                .unwrap_or_default(),
+            image_headers: manifest["imageHeaders"]
+                .as_object()
+                .map(|headers| {
+                    headers
+                        .iter()
+                        .filter_map(|(name, value)| {
+                            Some((name.clone(), value.as_str()?.to_owned()))
+                        })
+                        .collect()
+                })
                 .unwrap_or_default(),
         })
     }
@@ -275,6 +307,10 @@ mod tests {
         assert_eq!(source.feeds, ["latest", "Hot"]);
         assert!(source.can_videos && source.can_detail && !source.can_chapter);
         assert_eq!(source.image_header_names, ["Referer"]);
+        assert_eq!(
+            source.image_headers,
+            [("Referer".to_owned(), "https://example.com/".to_owned())]
+        );
         assert_eq!(source.eligibility(), "ok");
         assert_eq!(SourceDescriptor::from_manifest(&json!({}), ""), None);
     }
