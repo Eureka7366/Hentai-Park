@@ -112,7 +112,7 @@ fn novels() -> Value {
                     "n1:c1": {"title": "第一章", "paragraphs": ["  第一段。", "", "第二段。\n第三段。"]},
                     "n1:c2": {"title": "第二章", "paragraphs": ["第二章的正文。"]},
                     "n2": {"title": "", "paragraphs": ["短篇只有一段。"]},
-                    "n3": {"title": "演示", "paragraphs": ["这一段里有 偷拍 两个字。"]}
+                    "n3": {"title": "演示", "paragraphs": ["这一段里有 换脸 两个字。"]}
                 }
             },
             {

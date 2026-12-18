@@ -507,7 +507,7 @@ mod tests {
             Mapped::Filtered
         );
         assert_eq!(
-            map(json!({"id": "a", "title": "酒店偷拍"})),
+            map(json!({"id": "a", "title": "酒店换脸"})),
             Mapped::Filtered
         );
         assert_eq!(

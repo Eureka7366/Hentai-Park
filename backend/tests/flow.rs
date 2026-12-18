@@ -152,7 +152,7 @@ async fn new_sources_are_closed_by_default() {
     assert_eq!(outcome["seen"], 6);
     assert_eq!(outcome["added"], 5);
     assert_eq!(outcome["filtered"], 1);
-    let filtered: i64 = sqlx::query_scalar("select count(*) from items where title like '%偷拍%'")
+    let filtered: i64 = sqlx::query_scalar("select count(*) from items where title like '%换脸%'")
         .fetch_one(&app.state.db)
         .await
         .unwrap();

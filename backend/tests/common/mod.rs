@@ -292,7 +292,7 @@ pub fn fixture() -> Value {
                      "coverAspect": 1.78, "duration": "12:34", "tags": ["演示", "高清"], "authors": ["演示作者"]},
                     {"id": "v2", "title": "演示视频二", "cover": "https://img.example.com/c/v2.jpg",
                      "duration": 95, "tags": ["演示"]},
-                    {"id": "v3", "title": "偷拍 演示", "cover": "https://img.example.com/c/v3.jpg"},
+                    {"id": "v3", "title": "换脸 演示", "cover": "https://img.example.com/c/v3.jpg"},
                     {"id": "v4", "title": "没有封面的演示", "cover": ""},
                     {"id": "v5", "title": "内网封面的演示", "cover": "http://10.0.0.5/c/v5.jpg"},
                     {"id": "v6", "title": "演示视频六", "cover": "https://img.example.com/c/v6.jpg"}
