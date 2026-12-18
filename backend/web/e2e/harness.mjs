@@ -59,6 +59,8 @@ export function webFixture(origin) {
 
   const tube = works(origin, "t", 14, [320, 180]);
   const short = works(origin, "s", 10, [180, 320], () => ({ titlePrefix: "竖屏短片" }));
+  // 最后一条没有封面：格子里由浏览器自己取正片开头当封面。
+  short[short.length - 1].cover = "";
   const jav = works(origin, "j", 6, [320, 216], () => ({ titlePrefix: "嵌入播放" }));
   const anime = works(origin, "a", 5, [320, 180], () => ({ titlePrefix: "只能去源站" }));
   const comic = works(origin, "c", 6, [210, 300], () => ({ titlePrefix: "演示本子", fields: { duration: undefined } }));

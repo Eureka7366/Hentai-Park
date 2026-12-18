@@ -637,6 +637,26 @@ iframe {
   opacity: 1;
 }
 
+.tile-frame {
+  position: absolute;
+  inset: 0;
+  background: #000;
+}
+
+.tile-frame-pic {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.tile-frame-pic.is-on {
+  opacity: 1;
+}
+
 .tile-cover-missing {
   position: absolute;
   inset: 0;

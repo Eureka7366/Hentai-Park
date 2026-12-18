@@ -409,11 +409,20 @@ async fn admission_opens_exactly_what_was_verified() {
     assert_eq!(admitted.status, StatusCode::OK, "{:?}", admitted.json());
     assert_eq!(admitted.json()["status"], "admitted");
 
-    // 桌面浏览器：看得到有封面的作品，带跳转入口。
+    // 桌面浏览器：看得到能直接播的作品，带跳转入口。没有封面的两条也在（封面由浏览器取开头几秒）。
     let feed = app.get("/api/v1/feed?client=desktop").await.json();
     let mut seen = titles(&feed);
     seen.sort_unstable();
-    assert_eq!(seen, ["演示视频一", "演示视频二", "演示视频六"]);
+    assert_eq!(
+        seen,
+        [
+            "内网封面的演示",
+            "没有封面的演示",
+            "演示视频一",
+            "演示视频二",
+            "演示视频六"
+        ]
+    );
     let v1 = item_id(&app, "demo-video", "v1").await;
     let tile = feed["items"]
         .as_array()
@@ -431,7 +440,7 @@ async fn admission_opens_exactly_what_was_verified() {
     assert_eq!(feed["client"], "desktop");
     // 没带 client 参数时按 User-Agent 判断。
     let by_agent = app.get_as("/api/v1/feed", DESKTOP_UA).await.json();
-    assert_eq!(by_agent["items"].as_array().unwrap().len(), 3);
+    assert_eq!(by_agent["items"].as_array().unwrap().len(), 5);
 
     // 没测过的浏览器类别：一律看不到，也播不了。
     assert_eq!(
@@ -524,13 +533,19 @@ async fn admission_opens_exactly_what_was_verified() {
         .json();
     assert_eq!(item["title"], "演示视频一");
     assert_eq!(item["play"]["report_url"], format!("/media/check/{v1}"));
-    // 没有封面的作品不展示。
+    // 没有封面、但能直接播的视频照样展示：封面地址是空的，由浏览器自己取开头几秒当封面。
     let v4 = item_id(&app, "demo-video", "v4").await;
+    let bare = app
+        .get(&format!("/api/v1/items/{v4}?client=desktop"))
+        .await
+        .json();
+    assert_eq!(bare["cover"]["url"], "");
+    assert_eq!(bare["play"]["url"], format!("/media/play/{v4}"));
     assert_eq!(
         app.get(&format!("/media/play/{v4}?client=desktop"))
             .await
             .status,
-        StatusCode::NOT_FOUND
+        StatusCode::FOUND
     );
     // 源站取地址失败：如实报错，不重试轰炸，记一次取地址失败。
     let v6 = item_id(&app, "demo-video", "v6").await;
@@ -545,7 +560,7 @@ async fn admission_opens_exactly_what_was_verified() {
         .get("/api/v1/feed?client=desktop&category=adult")
         .await
         .json();
-    assert_eq!(adult["items"].as_array().unwrap().len(), 3);
+    assert_eq!(adult["items"].as_array().unwrap().len(), 5);
     let jav = app
         .get("/api/v1/feed?client=desktop&category=jav")
         .await
@@ -574,7 +589,7 @@ async fn admission_opens_exactly_what_was_verified() {
         .admin(Method::GET, "/api/v1/admin/sources/demo-video", None)
         .await
         .json();
-    assert_eq!(stats["play_stats_7d"][0]["redirects"], 5);
+    assert_eq!(stats["play_stats_7d"][0]["redirects"], 6);
     assert_eq!(stats["play_stats_7d"][0]["resolve_errors"], 1);
     assert_eq!(stats["items"], 5);
 
@@ -1059,8 +1074,8 @@ async fn feed_pages_do_not_repeat_or_skip() {
         }
         assert!(pages < 10);
     }
-    // 70 条新作品，加上之前有封面的 3 条。
-    assert_eq!(seen.len(), 73);
+    // 70 条新作品，加上之前的 5 条。
+    assert_eq!(seen.len(), 75);
     assert_eq!(pages, 3);
     assert_eq!(
         app.get("/api/v1/feed?client=desktop&cursor=nonsense")

@@ -104,7 +104,7 @@ mod tests {
     #[test]
     fn builtin_list_loads() {
         let policy = ContentPolicy::builtin();
-        assert!(policy.len() > 60);
+        assert!(policy.len() > 50);
         assert!(!policy.is_empty());
     }
 
@@ -119,8 +119,6 @@ mod tests {
             "underage",
             "pre-teen",
             "Under-Age",
-            "女子高生 制服",
-            "JK制服",
             "loli合集",
             "kids",
             "未成年",
@@ -163,6 +161,10 @@ mod tests {
             "办公室 OL 黑丝",
             "人妻 熟女",
             "College roommates",
+            // 高中生、制服是成年演员的题材，文字上不拦；年龄由封面识别判断。
+            "女子高生 制服",
+            "JK制服",
+            "schoolgirl uniform",
             "",
         ] {
             assert_eq!(policy.blocked_term([text]), None, "不该拦下：{text}");

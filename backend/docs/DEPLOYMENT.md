@@ -62,7 +62,7 @@ docker compose -f backend/deploy/compose.yaml ps
 | `PARK_BACKEND_VISION_MODEL` | 无 | 模型的名字，要能看图 |
 | `PARK_BACKEND_VISION_PER_ROUND` | `100` | 每轮定时抓取之后最多让模型看几张封面，0 到 2000；0 表示不自动做 |
 | `PARK_BACKEND_VISION_DAILY_MAX` | `1000` | 一天最多让模型看几张封面。这是花费的总闸 |
-| `PARK_BACKEND_THUMBS_ALL` | `0` | `0`：只给浏览器取不到封面的源存小图，其余封面由浏览器直接向源站取。`1`：所有作品的封面都存一份、都由后台发，列表的图片流量会全部落在后台上（一屏 30 格约 1 MiB，浏览器会长期缓存） |
+| `PARK_BACKEND_THUMBS_ALL` | `1` | `1`：所有作品的封面都存一份小图、都由后台发，加载更稳；列表的图片流量会全部落在后台上（一屏 30 格约 1 MiB，浏览器会长期缓存）。小图还没做出来的作品，封面暂时由浏览器直接向源站取。`0`：只给浏览器取不到封面的源存小图，其余封面一直由浏览器直接向源站取，后台带宽紧张时用 |
 | `PARK_BACKEND_DB_CONNECTIONS` | `10` | 数据库连接池的大小，1 到 200 |
 | `PARK_BACKEND_LOG` | `info` | 日志级别：`error`、`warn`、`info`、`debug` |
 | `PARK_BACKEND_LOG_FORMAT` | 文本，镜像里是 `json` | 设为 `json` 时每行一条 JSON |

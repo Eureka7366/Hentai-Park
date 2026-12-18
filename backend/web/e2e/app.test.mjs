@@ -50,7 +50,7 @@ async function visit(options = DESKTOP, settings = { adult: true, onboarded: tru
   }
   const page = await context.newPage();
   page.on("console", (message) => {
-    if (message.type() === "error") problems.push(message.text());
+    if (message.type() === "error") problems.push(`${message.text()} ${message.location().url}`);
   });
   page.on("pageerror", (error) => problems.push(`脚本错误：${error.message}`));
   page.on("response", (response) => {
@@ -232,6 +232,26 @@ test("封面有防盗链的源：格子里用的是后台存的小图，浏览�
   await context.close();
 });
 
+test("没有封面的视频：浏览器自己取正片开头当封面，后台只给跳转", skip, async () => {
+  const { page, context } = await visit();
+  const plays = [];
+  page.on("response", (response) => {
+    if (new URL(response.url()).pathname.startsWith("/media/play/")) plays.push(response.status());
+  });
+  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "短视频" }).click();
+  await onlyCategory(page, "短视频");
+  const bare = page.locator(".tile", { hasText: "竖屏短片 S-10" });
+  await bare.scrollIntoViewIfNeeded();
+  await bare.locator('.tile-frame[data-stage="still"]').waitFor();
+  // 留下的是一张画面，播放元素已经撤掉、连接已经断开。
+  assert.equal(await bare.locator("video").count(), 0);
+  assert.ok(await bare.locator("canvas.is-on").evaluate((canvas) => canvas.width > 0 && canvas.height > 0));
+  assert.ok(plays.length > 0 && plays.every((status) => status === 302), `后台只回跳转：${plays}`);
+  // 其余有封面的格子不受影响。
+  assert.equal(await page.locator(".tile-frame").count(), 1);
+  await context.close();
+});
+
 test("搜索：按标签找，点标签也能搜", skip, async () => {
   const { page, context } = await visit();
   await page.getByRole("link", { name: "搜索" }).click();
@@ -312,12 +332,12 @@ test("悬停预览：鼠标停在能直接播的视频上才播，移开就停",
   const { page, context } = await visit();
   await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "成人视频" }).click();
   await page.waitForFunction(() => document.querySelector(".tile-category")?.textContent === "成人视频");
-  assert.equal(await page.locator(".tile video").count(), 0, "不悬停时格子里没有播放元素");
+  assert.equal(await page.locator(".tile video.tile-preview").count(), 0, "不悬停时格子里没有预览");
   await page.locator(".tile .tile-cover").first().hover();
   await page.locator(".tile video.tile-preview.is-playing").waitFor();
-  assert.equal(await page.locator(".tile video").evaluate((video) => video.muted), true);
+  assert.equal(await page.locator(".tile video.tile-preview").evaluate((video) => video.muted), true);
   await page.mouse.move(2, 400);
-  await page.locator(".tile video").waitFor({ state: "detached" });
+  await page.locator(".tile video.tile-preview").waitFor({ state: "detached" });
   await context.close();
 });
 
@@ -326,7 +346,7 @@ test("手机上没有悬停预览", skip, async () => {
   await page.locator(".tile").first().waitFor();
   await page.locator(".tile .tile-cover").first().dispatchEvent("mouseenter");
   await page.waitForTimeout(900);
-  assert.equal(await page.locator(".tile video").count(), 0);
+  assert.equal(await page.locator(".tile video.tile-preview").count(), 0);
   // 底部导航在，页面不横向溢出。
   assert.ok(await page.getByRole("navigation", { name: "主导航" }).isVisible());
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));

@@ -198,7 +198,9 @@ impl Config {
             host_concurrency: number("PARK_BACKEND_HOST_CONCURRENCY", 4, 1, 32)? as usize,
             thumbs_per_round: number("PARK_BACKEND_THUMBS_PER_ROUND", 200, 0, 5000)? as usize,
             thumbs_max_mb: number("PARK_BACKEND_THUMBS_MAX_MB", 2048, 16, 1_000_000)?,
-            thumbs_all: flag("PARK_BACKEND_THUMBS_ALL")?,
+            // 不写就是全部都存；写 0 才只存浏览器取不到的。
+            thumbs_all: get("PARK_BACKEND_THUMBS_ALL").is_none()
+                || flag("PARK_BACKEND_THUMBS_ALL")?,
             vision,
             vision_per_round: number("PARK_BACKEND_VISION_PER_ROUND", 100, 0, 2000)? as usize,
             vision_daily_max: number("PARK_BACKEND_VISION_DAILY_MAX", 1000, 1, 100_000)? as usize,
@@ -239,8 +241,8 @@ mod tests {
         assert_eq!(config.crawl_pages, 1);
         assert!(!config.adult_confirmed);
         assert_eq!(config.proxy, None);
-        // 封面小图默认只给浏览器取不到封面的作品做，并且有磁盘上限。
-        assert!(!config.thumbs_all);
+        // 封面小图默认所有作品都做，并且有磁盘上限。
+        assert!(config.thumbs_all);
         assert_eq!((config.thumbs_per_round, config.thumbs_max_mb), (200, 2048));
         // 封面识别不配置就不做；配置了也有每轮和每天的上限。
         assert_eq!(config.vision, None);

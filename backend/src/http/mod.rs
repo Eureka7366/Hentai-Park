@@ -502,13 +502,18 @@ pub async fn visible_item(
     let has_cover = item.media_kind == "novel"
         || (!item.cover_url.is_empty() && (cover_direct || item.thumb_state == "ready"));
     match body {
-        Some((way, confidence)) if has_cover => Ok(Visible {
-            item,
-            way,
-            confidence,
-            cover_direct,
-            embed_template: source.embed_template,
-        }),
+        // 能直接播的视频可以没有封面：浏览器自己取开头几秒当封面。
+        Some((way, confidence))
+            if has_cover || (item.media_kind == "video" && way == Way::Direct) =>
+        {
+            Ok(Visible {
+                item,
+                way,
+                confidence,
+                cover_direct,
+                embed_template: source.embed_template,
+            })
+        }
         _ => Err(ApiError::not_found()),
     }
 }

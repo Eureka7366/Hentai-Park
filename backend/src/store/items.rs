@@ -220,7 +220,8 @@ pub struct FeedQuery<'a> {
 /// 一条作品对某类浏览器可见的条件：源已准入，封面能直连，正片有看法。
 /// 参数 `$1` 是浏览器类别。所有面向用户的列表都从这里取，保证口径一致。
 /// 当前这类浏览器看得到的作品：源已准入，正片有看法，并且有封面可以显示——
-/// 浏览器能直接向源站取，或者后台存了一份封面小图。小说可以没有封面（显示文字封面）。
+/// 浏览器能直接向源站取，或者后台存了一份封面小图。小说可以没有封面（显示文字封面）；
+/// 能直接播的视频也可以没有封面（浏览器自己向源站取开头几秒当封面，后台不碰视频）。
 const VISIBLE: &str = "
          from items i
          join sources s
@@ -239,6 +240,7 @@ const VISIBLE: &str = "
           and cover.part = 'cover'
          where i.flag = ''
            and (i.media_kind = 'novel'
+                or (i.media_kind = 'video' and body.way = 'direct')
                 or (i.cover_url <> '' and (cover.way = 'direct' or i.thumb_state = 'ready')))";
 
 /// 列表查询取的列：作品、正片的看法、封面能不能直连。

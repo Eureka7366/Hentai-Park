@@ -437,9 +437,10 @@ async fn covers_a_browser_cannot_fetch_are_served_as_small_thumbnails() {
     admit(&app, "demo-guarded", "desktop", cover_refused).await;
     admit(&app, "demo-open", "desktop", passing_evidence).await;
 
-    // 没有小图之前，封面取不到的作品不出现。
+    // 没有小图之前，封面取不到的作品不给封面地址（正片能直接播，所以仍然展示，
+    // 由浏览器自己取开头几秒当封面）。
     let feed = app.get("/api/v1/feed?client=desktop").await.json();
-    assert_eq!(titles(&feed), ["封面能直连的演示"]);
+    assert_eq!(feed["items"].as_array().unwrap().len(), 5);
     let g1 = item_id(&app, "demo-guarded", "g1").await;
     assert_eq!(
         app.get(&format!("/thumb/{g1}")).await.status,
@@ -448,8 +449,8 @@ async fn covers_a_browser_cannot_fetch_are_served_as_small_thumbnails() {
     assert_eq!(
         app.get(&format!("/api/v1/items/{g1}?client=desktop"))
             .await
-            .status,
-        StatusCode::NOT_FOUND
+            .json()["cover"]["url"],
+        ""
     );
 
     let round = admin_ok(
@@ -463,9 +464,7 @@ async fn covers_a_browser_cannot_fetch_are_served_as_small_thumbnails() {
     assert_eq!(app.host.calls("fetch_image"), 3);
 
     let feed = app.get("/api/v1/feed?client=desktop").await.json();
-    let mut seen = titles(&feed);
-    seen.sort_unstable();
-    assert_eq!(seen, ["封面能直连的演示", "封面要来路的演示"]);
+    assert_eq!(feed["items"].as_array().unwrap().len(), 5);
     let cover_of = |title: &str| {
         feed["items"]
             .as_array()
@@ -482,6 +481,10 @@ async fn covers_a_browser_cannot_fetch_are_served_as_small_thumbnails() {
         cover_of("封面能直连的演示"),
         "https://img.example.net/c/o1.png"
     );
+    // 小图没做成的，封面地址还是空的。
+    for title in ["封面在内网", "封面已经没了", "封面其实是视频"] {
+        assert_eq!(cover_of(title), "", "{title}");
+    }
     let thumb_url = cover_of("封面要来路的演示");
     assert!(
         thumb_url.starts_with(&format!("/thumb/{g1}?v=")),
@@ -547,7 +550,7 @@ async fn covers_a_browser_cannot_fetch_are_served_as_small_thumbnails() {
         ]
     );
 
-    // 封面换了地址，旧小图作废，作品先藏起来，等新的做好。
+    // 封面换了地址，旧小图作废，封面地址先空着，等新的做好。
     sqlx::query(
         "update items set cover_url = 'https://img.example.com/c/g1-old.png' where id = $1",
     )
@@ -556,16 +559,17 @@ async fn covers_a_browser_cannot_fetch_are_served_as_small_thumbnails() {
     .await
     .unwrap();
     admin_ok(&app, "/api/v1/admin/sources/demo-guarded/crawl", None).await;
-    let feed = app.get("/api/v1/feed?client=desktop").await.json();
-    assert_eq!(titles(&feed), ["封面能直连的演示"]);
-    admin_ok(&app, "/api/v1/admin/sources/demo-guarded/thumbnails", None).await;
-    assert_eq!(
-        app.get("/api/v1/feed?client=desktop").await.json()["items"]
-            .as_array()
+    let cover_now = || async {
+        app.get(&format!("/api/v1/items/{g1}?client=desktop"))
+            .await
+            .json()["cover"]["url"]
+            .as_str()
             .unwrap()
-            .len(),
-        2
-    );
+            .to_owned()
+    };
+    assert_eq!(cover_now().await, "");
+    admin_ok(&app, "/api/v1/admin/sources/demo-guarded/thumbnails", None).await;
+    assert!(cover_now().await.starts_with(&format!("/thumb/{g1}?v=")));
 
     // 源被停用后，小图文件跟着清掉。
     admin_ok(

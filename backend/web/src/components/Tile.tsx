@@ -38,6 +38,144 @@ function watch(element: Element, tile: TileData): () => void {
   return () => observer?.unobserve(element);
 }
 
+// 没有封面的视频：格子快进入视野时，浏览器自己向源站取正片开头，静音放几秒，
+// 然后把最后一帧留在格子里当封面，并断开连接。后台只给跳转，不碰视频。
+const FRAME_SECONDS = 4;
+const FRAME_PARALLEL = 2;
+const FRAME_TIMEOUT_MS = 15_000;
+let framesRunning = 0;
+const framesWaiting: Array<() => void> = [];
+function nextFrame() {
+  while (framesRunning < FRAME_PARALLEL && framesWaiting.length > 0) framesWaiting.shift()?.();
+}
+/** 排队取画面，同时最多两条。返回的函数用于取消或提前结束。 */
+function scheduleFrame(run: (done: () => void) => void): () => void {
+  let state: "waiting" | "running" | "done" = "waiting";
+  const finish = () => {
+    if (state !== "running") return;
+    state = "done";
+    framesRunning -= 1;
+    nextFrame();
+  };
+  const start = () => {
+    state = "running";
+    framesRunning += 1;
+    run(finish);
+  };
+  framesWaiting.push(start);
+  nextFrame();
+  return () => {
+    if (state === "waiting") {
+      const index = framesWaiting.indexOf(start);
+      if (index >= 0) framesWaiting.splice(index, 1);
+      state = "done";
+    } else {
+      finish();
+    }
+  };
+}
+
+/** 用户开了“节省流量”就不自动取画面。 */
+function savingData(): boolean {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  return connection?.saveData === true;
+}
+
+type FrameStage = "idle" | "loading" | "playing" | "still" | "failed";
+
+function FrameCover({ tile }: { tile: TileData }) {
+  const box = useRef<HTMLDivElement>(null);
+  const video = useRef<HTMLVideoElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [near, setNear] = useState(false);
+  const [stage, setStage] = useState<FrameStage>("idle");
+
+  useEffect(() => {
+    const element = box.current;
+    if (!element || savingData()) return;
+    const nearby = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNear(true);
+          nearby.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    nearby.observe(element);
+    return () => nearby.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const play = tile.play;
+    if (!near || !play) return;
+    let stop = () => undefined as void;
+    const cancel = scheduleFrame((done) => {
+      const element = video.current;
+      if (!element) return done();
+      let over = false;
+      let attached: Attached | null = null;
+      let timer = 0;
+      const end = (keep: boolean) => {
+        if (over) return;
+        over = true;
+        window.clearTimeout(timer);
+        const target = canvas.current;
+        if (keep && target && element.videoWidth > 0) {
+          target.width = element.videoWidth;
+          target.height = element.videoHeight;
+          target.getContext("2d")?.drawImage(element, 0, 0);
+          setStage("still");
+        } else {
+          setStage("failed");
+        }
+        element.ontimeupdate = element.onended = element.onplaying = null;
+        attached?.detach();
+        done();
+      };
+      stop = () => end(false);
+      setStage("loading");
+      element.onplaying = () => setStage("playing");
+      element.ontimeupdate = () => {
+        if (element.currentTime >= FRAME_SECONDS) end(true);
+      };
+      element.onended = () => end(true);
+      timer = window.setTimeout(() => end(element.currentTime > 0), FRAME_TIMEOUT_MS);
+      attached = attach(element, playUrl(play.url), null, () => end(false));
+      void element.play().catch(() => {
+        // 不让自动播放的浏览器：有第一帧就用第一帧。
+        if (element.readyState >= 2) end(true);
+        else element.addEventListener("loadeddata", () => end(true), { once: true });
+      });
+    });
+    return () => {
+      stop();
+      cancel();
+    };
+  }, [near, tile]);
+
+  return (
+    <div class="tile-frame" ref={box} data-stage={stage}>
+      {stage !== "still" && (
+        <div class="tile-cover-missing" aria-hidden="true">
+          {KIND_LABELS[tile.kind]}
+        </div>
+      )}
+      <canvas ref={canvas} class={stage === "still" ? "tile-frame-pic is-on" : "tile-frame-pic"} />
+      {stage !== "still" && stage !== "failed" && (
+        <video
+          ref={video}
+          class={stage === "playing" ? "tile-frame-pic is-on" : "tile-frame-pic"}
+          muted
+          playsInline
+          preload="auto"
+          disablePictureInPicture
+        />
+      )}
+    </div>
+  );
+}
+
 // 同一时刻只预览一条。
 let stopCurrentPreview: (() => void) | null = null;
 
@@ -98,6 +236,9 @@ export function Tile({ tile, href, onMenu }: Props) {
             <div class="tile-cover-text" aria-hidden="true">
               <span>{tile.title}</span>
             </div>
+          ) : (coverFailed || !tile.cover.url) && previewable ? (
+            // 没有封面的视频：用正片开头几秒当封面。
+            <FrameCover tile={tile} />
           ) : coverFailed || !tile.cover.url ? (
             <div class="tile-cover-missing" aria-hidden="true">
               {KIND_LABELS[tile.kind]}
