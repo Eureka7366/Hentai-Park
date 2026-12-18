@@ -61,6 +61,14 @@ pub struct ItemRow {
     pub thumb_bytes: i32,
     #[serde(with = "time::serde::rfc3339::option")]
     pub thumb_tried_at: Option<OffsetDateTime>,
+    /// 封面识别的状态：空、`done` 或 `failed`。
+    pub vision_state: String,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub vision_tried_at: Option<OffsetDateTime>,
+    /// 封面识别给的标签。
+    pub vision_tags: Vec<String>,
+    /// 不展示的原因；空表示正常。
+    pub flag: String,
     #[serde(with = "time::serde::rfc3339")]
     pub first_seen_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -112,7 +120,10 @@ pub async fn upsert(
                  language = excluded.language,
                  source_tags = excluded.source_tags,
                  authors = excluded.authors,
-                 tags = excluded.tags,
+                 -- 源站标签整体替换；封面识别给的标签接在后面留着。
+                 tags = excluded.tags || array(
+                     select tag from unnest(items.vision_tags) as tag
+                     where tag <> all (excluded.tags)),
                  orientation = excluded.orientation,
                  -- 封面模型给过的结论不让规则盖掉。
                  region = case when items.facet_source = 'model' then items.region
@@ -226,7 +237,8 @@ const VISIBLE: &str = "
            on cover.source_key = i.source_key
           and cover.client_class = $1
           and cover.part = 'cover'
-         where (i.media_kind = 'novel'
+         where i.flag = ''
+           and (i.media_kind = 'novel'
                 or (i.cover_url <> '' and (cover.way = 'direct' or i.thumb_state = 'ready')))";
 
 /// 列表查询取的列：作品、正片的看法、封面能不能直连。
@@ -620,4 +632,80 @@ pub async fn release_stale_thumbs(pool: &PgPool, limit: i64) -> Result<Vec<i64>,
     .bind(limit)
     .fetch_all(pool)
     .await
+}
+
+/// 还没让模型看过封面的作品：源已准入、有封面、没被标记。热门榜上的和最近见到的优先。
+/// 回答用不了的，过了 `retry_days` 天再看一次。
+pub async fn vision_targets(
+    pool: &PgPool,
+    source_key: Option<&str>,
+    retry_days: i32,
+    limit: i64,
+) -> Result<Vec<ItemRow>, sqlx::Error> {
+    sqlx::query_as(
+        "select i.* from items i
+         join sources s
+           on s.key = i.source_key
+          and s.status = 'admitted' and s.present and s.eligibility = 'ok'
+         where i.cover_url <> '' and i.flag = ''
+           and ($1::text is null or i.source_key = $1)
+           and (i.vision_state = ''
+                or (i.vision_state = 'failed'
+                    and i.vision_tried_at < now() - make_interval(days => $2)))
+         order by i.hot_rank nulls last, i.last_seen_at desc, i.id desc
+         limit $3",
+    )
+    .bind(source_key)
+    .bind(retry_days)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 最近二十四小时让模型看过多少张。每天的额度按它算。
+pub async fn vision_used_today(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "select count(*) from items where vision_tried_at > now() - interval '24 hours'",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// 写入模型的结论。地域和肤色只在模型给出了取值时覆盖原来的；标签接在已有标签后面。
+pub async fn set_vision(
+    pool: &PgPool,
+    id: i64,
+    region: &str,
+    skin: &str,
+    tags: &[String],
+    flag: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "update items set
+             vision_state = 'done', vision_tried_at = now(), vision_tags = $4, flag = $5,
+             region = case when $2 <> '' then $2 else region end,
+             skin = case when $3 <> '' then $3 else skin end,
+             facet_source = case when $2 <> '' or $3 <> '' then 'model' else facet_source end,
+             tags = array(select tag from unnest(tags) as tag where tag <> all (vision_tags))
+                    || array(select tag from unnest($4::text[]) as tag
+                             where tag <> all (array(select t from unnest(tags) as t
+                                                     where t <> all (vision_tags))))
+         where id = $1",
+    )
+    .bind(id)
+    .bind(region)
+    .bind(skin)
+    .bind(tags)
+    .bind(flag)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+pub async fn set_vision_failed(pool: &PgPool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("update items set vision_state = 'failed', vision_tried_at = now() where id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }

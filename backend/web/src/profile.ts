@@ -19,6 +19,7 @@ interface Stored {
   version: 1;
   categories: Record<string, Counter>;
   regions: Record<string, Counter>;
+  skins: Record<string, Counter>;
   kinds: Record<string, number>;
   tags: Record<string, number>;
   /** 看腻值上次衰减到哪个时刻（毫秒）。 */
@@ -42,7 +43,7 @@ const MAX_SEEN = 600;
 
 function empty(): Stored {
   const now = Date.now();
-  return { version: 1, categories: {}, regions: {}, kinds: {}, tags: {}, fatigueAt: now, decayedAt: now, seen: [] };
+  return { version: 1, categories: {}, regions: {}, skins: {}, kinds: {}, tags: {}, fatigueAt: now, decayedAt: now, seen: [] };
 }
 
 function load(): Stored {
@@ -89,7 +90,7 @@ function settle(): void {
   const elapsed = now - state.fatigueAt;
   if (elapsed > 30_000) {
     const keep = Math.pow(0.5, elapsed / FATIGUE_HALF_LIFE_MS);
-    for (const table of [state.categories, state.regions]) {
+    for (const table of [state.categories, state.regions, state.skins]) {
       for (const entry of Object.values(table)) entry.f = entry.f * keep < 0.01 ? 0 : entry.f * keep;
     }
     for (const kind of Object.keys(state.kinds)) {
@@ -101,7 +102,7 @@ function settle(): void {
   const weeks = Math.floor((now - state.decayedAt) / WEEK_MS);
   if (weeks >= 1) {
     const keep = Math.pow(WEEKLY_KEEP, weeks);
-    for (const table of [state.categories, state.regions]) {
+    for (const table of [state.categories, state.regions, state.skins]) {
       for (const entry of Object.values(table)) {
         entry.a *= keep;
         entry.b *= keep;
@@ -152,6 +153,11 @@ export function recordImpression(tile: Tile): void {
     region.n += 1;
     region.b += PASS_WEIGHT / 2;
   }
+  if (tile.skin) {
+    const skin = counter(state.skins, tile.skin);
+    skin.n += 1;
+    skin.b += PASS_WEIGHT / 2;
+  }
   save();
 }
 
@@ -170,6 +176,11 @@ export function recordOpen(tile: Tile): void {
     const region = counter(state.regions, tile.region);
     region.a += 1;
     region.f += 1;
+  }
+  if (tile.skin) {
+    const skin = counter(state.skins, tile.skin);
+    skin.a += 1;
+    skin.f += 1;
   }
   nudgeTags(tile.tags, 0.5);
   save();
@@ -200,6 +211,7 @@ export function recordDislike(tile: Tile): void {
   settle();
   counter(state.categories, tile.category).b += 0.5;
   if (tile.region) counter(state.regions, tile.region).b += 0.5;
+  if (tile.skin) counter(state.skins, tile.skin).b += 0.5;
   nudgeTags(tile.tags, -1);
   save();
 }
@@ -225,6 +237,7 @@ export function profilePayload(): {
   strength: Strength;
   categories: Record<string, Counter>;
   regions: Record<string, Counter>;
+  skins: Record<string, Counter>;
   kinds: Record<string, number>;
   tags: Record<string, number>;
   orientation: string;
@@ -238,6 +251,7 @@ export function profilePayload(): {
     strength: settings.strength,
     categories: state.categories,
     regions: state.regions,
+    skins: state.skins,
     kinds: state.kinds,
     tags: Object.fromEntries(tags),
     orientation: settings.orientation,

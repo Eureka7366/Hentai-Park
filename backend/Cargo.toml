@@ -38,6 +38,7 @@ http = "1"
 http-body = "1"
 http-body-util = "0.1"
 # 只用来做封面小图：解码源站的封面，缩小后重新编码成 JPEG。版本与仓库根目录的锁文件一致。
+base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 pin-project-lite = "0.2"
 rand = "0.9"

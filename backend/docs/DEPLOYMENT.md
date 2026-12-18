@@ -57,6 +57,11 @@ docker compose -f backend/deploy/compose.yaml ps
 | `PARK_BACKEND_HOST_CONCURRENCY` | `4` | 同时进行的插件调用数，1 到 32。它决定后台同时向源站发起多少个请求 |
 | `PARK_BACKEND_THUMBS_PER_ROUND` | `200` | 每轮定时抓取之后最多做几张封面小图，0 到 5000；0 表示不自动做（已有的照常发） |
 | `PARK_BACKEND_THUMBS_MAX_MB` | `2048` | 封面小图最多占多少磁盘（MiB），到了就不再做新的 |
+| `PARK_BACKEND_VISION_BASE` | 无 | 封面识别用的模型服务地址：OpenAI 兼容接口，HTTPS，写到 `/v1` 为止。和下面两项要么都设，要么都不设；不设就不做封面识别。见[封面识别](RECOMMEND.md#封面识别) |
+| `PARK_BACKEND_VISION_KEY` | 无 | 模型服务的密钥。只发往上面那个地址，不进日志 |
+| `PARK_BACKEND_VISION_MODEL` | 无 | 模型的名字，要能看图 |
+| `PARK_BACKEND_VISION_PER_ROUND` | `100` | 每轮定时抓取之后最多让模型看几张封面，0 到 2000；0 表示不自动做 |
+| `PARK_BACKEND_VISION_DAILY_MAX` | `1000` | 一天最多让模型看几张封面。这是花费的总闸 |
 | `PARK_BACKEND_THUMBS_ALL` | `0` | `0`：只给浏览器取不到封面的源存小图，其余封面由浏览器直接向源站取。`1`：所有作品的封面都存一份、都由后台发，列表的图片流量会全部落在后台上（一屏 30 格约 1 MiB，浏览器会长期缓存） |
 | `PARK_BACKEND_DB_CONNECTIONS` | `10` | 数据库连接池的大小，1 到 200 |
 | `PARK_BACKEND_LOG` | `info` | 日志级别：`error`、`warn`、`info`、`debug` |

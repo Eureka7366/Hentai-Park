@@ -185,6 +185,7 @@
     "strength": "standard",
     "categories": {"adult": {"a": 6, "b": 3.2, "f": 0.4, "n": 41}},
     "regions": {"jp": {"a": 4, "b": 1, "f": 0, "n": 18}},
+    "skins": {"tan": {"a": 3, "b": 0.5, "f": 0, "n": 9}},
     "kinds": {"video": 1.5},
     "tags": {"人妻": 2.4, "户外": -1},
     "orientation": ""
@@ -673,6 +674,22 @@ Prometheus 文本格式的监控指标。
 ```
 
 `disk_full` 表示小图的磁盘用量到了上限，这一批提前停了。错误：409 `thumbnails_disabled`（这台后台没有配置小图目录）。平时不需要手动调用：每轮定时抓取之后会自动补。
+
+### `POST /api/v1/admin/sources/{key}/vision`
+
+立即让模型看这个源的一批封面，看完才返回。正文可以省略。
+
+```json
+{"limit": 20}
+```
+
+`limit` 是 1 到 200，默认 20；同样受每天额度的限制。回应：
+
+```json
+{"done": 18, "flagged": 0, "failed": 2, "daily_limit": false, "outage": false}
+```
+
+`done` 是看过并写入结论的条数，`flagged` 是其中被标记为不展示的，`failed` 是封面取不到或回答用不了的；`daily_limit` 表示今天的额度不够这一批，`outage` 表示模型服务不通、这一批提前停了。错误：409 `vision_disabled`（没有配置模型）。平时不需要手动调用：每轮定时抓取之后会自动看一批。
 
 ### `POST /api/v1/admin/sources/{key}/probe-runs`
 

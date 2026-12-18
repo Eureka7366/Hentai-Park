@@ -143,6 +143,9 @@ pub struct Profile {
     pub categories: BTreeMap<String, Counter>,
     #[serde(default)]
     pub regions: BTreeMap<String, Counter>,
+    /// 肤色，和地域一样计数。
+    #[serde(default)]
+    pub skins: BTreeMap<String, Counter>,
     /// 各种形态（video、comic、voice、novel）的看腻值。
     #[serde(default)]
     pub kinds: BTreeMap<String, f32>,
@@ -161,6 +164,7 @@ impl Profile {
             .categories
             .values_mut()
             .chain(self.regions.values_mut())
+            .chain(self.skins.values_mut())
         {
             *counter = counter.sanitized();
         }
@@ -229,6 +233,7 @@ pub struct Candidate {
     pub source: String,
     pub tags: Vec<String>,
     pub region: String,
+    pub skin: String,
     pub orientation: String,
     /// 源站热门榜上的名次（1 起）。
     pub hot_rank: Option<i32>,
@@ -568,12 +573,15 @@ fn interest_score(
         (_, "square") => 0.0,
         _ => -0.6,
     };
-    let region = match profile.regions.get(&candidate.region) {
-        Some(counter) if !candidate.region.is_empty() => {
+    // 地域和肤色同一种算法：点得多的加分，刚看了很多的暂时降一点。
+    let facet = |table: &BTreeMap<String, Counter>, value: &str| match table.get(value) {
+        Some(counter) if !value.is_empty() => {
             (counter.mean() - 0.5) - 0.15 * tuning.kappa * counter.fatigue.min(6.0)
         }
         _ => 0.0,
     };
+    let region = facet(&profile.regions, &candidate.region);
+    let skin = facet(&profile.skins, &candidate.skin);
     let kind_fatigue = profile.kinds.get(&candidate.kind).copied().unwrap_or(0.0);
     // 画像越少，越看质量（热门榜和站内热度），越不看标签。
     (0.5 + 0.5 * maturity) * 0.9 * tags
@@ -581,6 +589,7 @@ fn interest_score(
         + 0.2 * fresh
         + 0.25 * orientation
         + 0.6 * region
+        + 0.45 * skin
         - 0.08 * tuning.kappa * kind_fatigue.min(6.0)
 }
 

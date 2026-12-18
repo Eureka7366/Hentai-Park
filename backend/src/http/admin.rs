@@ -27,11 +27,13 @@ use crate::{
         sources::{CapabilityRow, SourceRow},
     },
     thumbs::{self, ThumbError},
+    vision::{self, VisionError},
 };
 
 /// 管理接口里一次手动抓取最多翻几页，保证在请求时限内结束。
 const MAX_MANUAL_PAGES: u32 = 3;
 const MAX_MANUAL_THUMBS: usize = 500;
+const MAX_MANUAL_VISION: usize = 200;
 
 impl From<CrawlError> for ApiError {
     fn from(error: CrawlError) -> Self {
@@ -264,6 +266,27 @@ pub async fn thumbnails(
             tracing::warn!(%error, "做封面小图失败");
             Err(ApiError::internal())
         }
+    }
+}
+
+/// 立即让模型看这个源的一批封面。一张一张地看，看完才返回。
+pub async fn vision(
+    _: Admin,
+    State(state): State<AppState>,
+    ApiPath(key): ApiPath<String>,
+    ApiJson(body): ApiJson<ThumbnailsBody>,
+) -> Result<Json<Value>, ApiError> {
+    let limit = body.limit.unwrap_or(20).clamp(1, MAX_MANUAL_VISION);
+    let task = tokio::spawn(async move {
+        vision::round(&state, Some(&key), limit, &CancellationToken::new()).await
+    });
+    match task.await.map_err(|_| ApiError::internal())? {
+        Ok(round) => Ok(Json(to_json(&round)?)),
+        Err(VisionError::Disabled) => Err(ApiError::conflict(
+            "vision_disabled",
+            "这台后台没有配置封面识别用的模型",
+        )),
+        Err(VisionError::Database(error)) => Err(error.into()),
     }
 }
 

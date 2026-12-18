@@ -23,4 +23,5 @@ pub mod tags;
 pub mod testing;
 pub mod thumbs;
 pub mod urlpolicy;
+pub mod vision;
 pub mod web;

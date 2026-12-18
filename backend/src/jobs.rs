@@ -10,7 +10,7 @@ use crate::{
     host::HostError,
     state::AppState,
     store::{self, sources::SyncReport},
-    thumbs,
+    thumbs, vision,
 };
 
 const PURGE_INTERVAL: Duration = Duration::from_secs(600);
@@ -133,6 +133,25 @@ pub async fn thumb_round(state: &AppState, limit: usize, shutdown: &Cancellation
     }
 }
 
+/// 让模型看一批还没看过的封面。没有配置模型或者上限为 0 时什么都不做。
+pub async fn vision_round(state: &AppState, limit: usize, shutdown: &CancellationToken) {
+    if limit == 0 || state.vision().is_none() {
+        return;
+    }
+    match vision::round(state, None, limit, shutdown).await {
+        Ok(round) if round.done + round.failed > 0 || round.outage => tracing::info!(
+            done = round.done,
+            flagged = round.flagged,
+            failed = round.failed,
+            daily_limit = round.daily_limit,
+            outage = round.outage,
+            "一轮封面识别结束"
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "封面识别失败"),
+    }
+}
+
 /// 定时任务的安排。
 #[derive(Clone, Copy, Debug)]
 pub struct Schedule {
@@ -141,6 +160,8 @@ pub struct Schedule {
     pub crawl_pages: u32,
     /// 每轮抓取之后最多做几张封面小图；0 表示不做。
     pub thumbs_per_round: usize,
+    /// 每轮抓取之后最多让模型看几张封面；0 表示不做。
+    pub vision_per_round: usize,
 }
 
 /// 定时任务的主循环，直到收到停止信号。
@@ -160,6 +181,7 @@ pub async fn run(state: AppState, schedule: Schedule, shutdown: CancellationToke
                 let round = crawl_round(&state, schedule.crawl_pages, &shutdown).await;
                 tracing::info!(succeeded = round.succeeded, failed = round.failed, "一轮定时抓取结束");
                 thumb_round(&state, schedule.thumbs_per_round, &shutdown).await;
+                vision_round(&state, schedule.vision_per_round, &shutdown).await;
             }
         }
     }

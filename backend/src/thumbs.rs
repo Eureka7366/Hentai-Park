@@ -119,13 +119,8 @@ pub async fn read(state: &AppState, id: i64) -> Option<Vec<u8>> {
     (!bytes.is_empty() && bytes.len() <= MAX_THUMB_BYTES).then_some(bytes)
 }
 
-/// 给一个作品做小图，返回小图的字节数。不记结果，由调用方记。
-async fn make(state: &AppState, item: &ItemRow) -> Result<usize, ThumbError> {
-    let dir = state
-        .settings
-        .thumbs_dir
-        .clone()
-        .ok_or(ThumbError::Disabled)?;
+/// 向源站取一次封面，缩成小图，只放在内存里。
+async fn fetch_small(state: &AppState, item: &ItemRow) -> Result<Vec<u8>, ThumbError> {
     let url = state
         .url_policy
         .check(&item.cover_url)
@@ -137,14 +132,36 @@ async fn make(state: &AppState, item: &ItemRow) -> Result<usize, ThumbError> {
     if response.status != 200 {
         return Err(ThumbError::Status(response.status));
     }
+    tokio::task::spawn_blocking(move || encode(&response.bytes))
+        .await
+        .map_err(|_| ThumbError::NotAnImage)?
+}
+
+/// 给一个作品做小图并存盘，返回小图的字节数。不记结果，由调用方记。
+async fn make(state: &AppState, item: &ItemRow) -> Result<usize, ThumbError> {
+    let dir = state
+        .settings
+        .thumbs_dir
+        .clone()
+        .ok_or(ThumbError::Disabled)?;
+    let small = fetch_small(state, item).await?;
     let id = item.id;
     tokio::task::spawn_blocking(move || {
-        let small = encode(&response.bytes)?;
         write(&dir, id, &small)?;
         Ok(small.len())
     })
     .await
     .map_err(|_| ThumbError::NotAnImage)?
+}
+
+/// 一张封面的小图，给封面识别用：磁盘上有就用磁盘上的，没有就现取一张，用完即弃。
+pub async fn small_cover(state: &AppState, item: &ItemRow) -> Result<Vec<u8>, ThumbError> {
+    if item.thumb_state == "ready" {
+        if let Some(bytes) = read(state, item.id).await {
+            return Ok(bytes);
+        }
+    }
+    fetch_small(state, item).await
 }
 
 /// 一轮做小图的结果。

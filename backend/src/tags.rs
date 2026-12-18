@@ -42,7 +42,8 @@ const LOOKUP_ORDER: [&str; 5] = ["tag", "female", "mixed", "other", "male"];
 const SHARED_COMIC_PACK: &str = "ehentai";
 
 /// 实拍类的分类：地域只对它们有意义。
-const REAL_CATEGORIES: [&str; 5] = ["jav", "adult", "shortvideo", "recording", "gallery"];
+/// 真人内容的分类。地域只对它们有意义。
+pub const REAL_CATEGORIES: [&str; 5] = ["jav", "adult", "shortvideo", "recording", "gallery"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Facets {
@@ -281,9 +282,11 @@ pub fn orientation(aspect: Option<f32>) -> &'static str {
     }
 }
 
+/// 地域和肤色的全部取值。规则和封面识别都只能给出这些。
+pub const REGIONS: [&str; 7] = ["jp", "cn", "kr", "sea", "western", "latin", "other"];
+pub const SKINS: [&str; 3] = ["fair", "tan", "dark"];
+
 fn facet_value(dimension: &str, value: &str) -> Option<&'static str> {
-    const REGIONS: [&str; 7] = ["jp", "cn", "kr", "sea", "western", "latin", "other"];
-    const SKINS: [&str; 3] = ["fair", "tan", "dark"];
     let values: &[&'static str] = match dimension {
         "region" => &REGIONS,
         "skin" => &SKINS,

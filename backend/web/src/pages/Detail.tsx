@@ -5,7 +5,7 @@ import { flipFavourite } from "../components/Grid";
 import { Notice, Spinner } from "../components/Status";
 import { type Route, closeItem, tabHref, useStorage } from "../hooks";
 import { Icon } from "../icons";
-import { KIND_LABELS, REGION_LABELS, categoryLabel, formatDuration } from "../labels";
+import { KIND_LABELS, REGION_LABELS, SKIN_LABELS, categoryLabel, formatDuration } from "../labels";
 import { recordEngaged, recordOpen } from "../profile";
 import { addHistory, getSettings, isFavourite } from "../storage";
 import type { Opened, PageList, TextChapter } from "../types";
@@ -104,6 +104,7 @@ export function Detail({ id, route }: { id: number; route: Route }) {
                 <span>{KIND_LABELS[item.kind]}</span>
                 {formatDuration(item.duration_seconds) && <span>{formatDuration(item.duration_seconds)}</span>}
                 {item.region && REGION_LABELS[item.region] && <span>{REGION_LABELS[item.region]}</span>}
+                {item.skin && SKIN_LABELS[item.skin] && <span>{SKIN_LABELS[item.skin]}</span>}
                 {item.authors.length > 0 && <span>{item.authors.slice(0, 3).join("、")}</span>}
               </p>
               {item.episodes.length > 1 && (

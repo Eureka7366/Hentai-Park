@@ -146,6 +146,7 @@ fn candidate(row: &CandidateRow, now: OffsetDateTime) -> Candidate {
         source: item.source_key.clone(),
         tags: item.tags.clone(),
         region: item.region.clone(),
+        skin: item.skin.clone(),
         orientation: item.orientation.clone(),
         hot_rank: item.hot_rank,
         hot_age_days: item.hot_seen_at.map(days).unwrap_or(0.0),

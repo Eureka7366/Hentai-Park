@@ -277,6 +277,13 @@ pub fn route_table() -> Vec<Route> {
         ),
         route(
             Method::POST,
+            "/api/v1/admin/sources/{key}/vision",
+            Json,
+            Admin,
+            post(admin::vision),
+        ),
+        route(
+            Method::POST,
             "/api/v1/admin/sources/{key}/probe-runs",
             Json,
             Admin,
@@ -489,6 +496,9 @@ pub async fn visible_item(
     let body = find(part)
         .and_then(|row| Some((Way::parse(&row.way)?, row.confidence.clone())))
         .filter(|(way, _)| *way != Way::Hidden);
+    if !item.flag.is_empty() {
+        return Err(ApiError::not_found());
+    }
     let has_cover = item.media_kind == "novel"
         || (!item.cover_url.is_empty() && (cover_direct || item.thumb_state == "ready"));
     match body {

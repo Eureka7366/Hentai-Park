@@ -20,6 +20,7 @@ use crate::{
     host::{HostError, SourceHost},
     tags::TagBook,
     urlpolicy::MediaUrlPolicy,
+    vision::Vision,
     web::WebApp,
 };
 
@@ -44,6 +45,8 @@ pub struct Settings {
     pub thumbs_all: bool,
     /// 封面小图总共最多占多少磁盘。
     pub thumbs_max_bytes: u64,
+    /// 封面识别一天最多看几张。
+    pub vision_daily_max: usize,
 }
 
 impl Default for Settings {
@@ -58,6 +61,7 @@ impl Default for Settings {
             thumbs_dir: None,
             thumbs_all: false,
             thumbs_max_bytes: 2 * 1024 * 1024 * 1024,
+            vision_daily_max: 1000,
         }
     }
 }
@@ -75,6 +79,7 @@ pub struct Inner {
     pub(crate) play_flights: Flights<(i64, String)>,
     pub(crate) open_flights: Flights<(i64, String)>,
     web: std::sync::OnceLock<WebApp>,
+    vision: std::sync::OnceLock<Vision>,
     /// 分类和常见标签的目录，按浏览器类别各存一份。
     pub(crate) catalog_cache: Mutex<HashMap<&'static str, (std::time::Instant, serde_json::Value)>>,
 }
@@ -132,6 +137,7 @@ impl AppState {
             play_flights: Flights::default(),
             open_flights: Flights::default(),
             web: std::sync::OnceLock::new(),
+            vision: std::sync::OnceLock::new(),
             catalog_cache: Mutex::default(),
         }))
     }
@@ -148,6 +154,15 @@ impl AppState {
     /// 挂上前端页面。只在启动时调用一次；没挂的话后台只有接口。
     pub fn set_web(&self, app: WebApp) {
         let _ = self.web.set(app);
+    }
+
+    /// 接上封面识别用的模型。只在启动时调用一次；没接的话不做识别。
+    pub fn set_vision(&self, vision: Vision) {
+        let _ = self.vision.set(vision);
+    }
+
+    pub fn vision(&self) -> Option<&Vision> {
+        self.vision.get()
     }
 
     pub fn web(&self) -> Option<&WebApp> {

@@ -172,6 +172,12 @@ const ROUTES: &[(&str, &str, EgressClass, Access)] = &[
     ),
     (
         "POST",
+        "/api/v1/admin/sources/{key}/vision",
+        EgressClass::Json,
+        Access::Admin,
+    ),
+    (
+        "POST",
         "/api/v1/admin/sources/{key}/probe-runs",
         EgressClass::Json,
         Access::Admin,
@@ -970,13 +976,28 @@ fn source_code_has_no_way_to_forward_content() {
         }
     }
 
-    // 二、仓库的网络层（park_net）只在装载插件的那一个文件里用到。
+    // 二、仓库的网络层（park_net）只在两个文件里用到：装载插件的那一个，和封面识别的模型客户端。
+    //     后者只调用网络层的模型接口（model_reply）：把一张封面小图和固定的提问发给配置好的
+    //     那一个地址，读回一小段文字。它碰不到会话、Cookie 和源站，接口层也不调用它。
     let users: BTreeSet<&str> = files
         .iter()
         .filter(|(_, text)| production(text).contains("park_net"))
         .map(|(name, _)| name.as_str())
         .collect();
-    assert_eq!(users, BTreeSet::from(["src/host/catalog.rs"]));
+    assert_eq!(
+        users,
+        BTreeSet::from(["src/host/catalog.rs", "src/vision/client.rs"])
+    );
+    let client = &files
+        .iter()
+        .find(|(name, _)| name == "src/vision/client.rs")
+        .unwrap()
+        .1;
+    for word in ["Sessions", "Request", ".execute", "Purpose", "open_media"] {
+        assert!(!client.contains(word), "模型客户端里出现了 {word}");
+    }
+    assert_eq!(client.matches(".model_reply(").count(), 1);
+    assert_eq!(park_backend::vision::MAX_REPLY_BYTES, 4096);
 
     // 三、后台唯一能“读一段源站内容”的口子是 fetch_text（读播放清单文本，上限 2 MiB），
     //     调用它的只有探针取样这一处；接口层一次也不调用。
@@ -1011,7 +1032,14 @@ fn source_code_has_no_way_to_forward_content() {
     for (name, text) in &files {
         if name.starts_with("src/http/") {
             let text = production(text);
-            for word in ["host_call", ".invoke(", "SourceHost", "CatalogHost"] {
+            for word in [
+                "host_call",
+                ".invoke(",
+                "SourceHost",
+                "CatalogHost",
+                "VisionModel",
+                ".reply(",
+            ] {
                 assert!(!text.contains(word), "{name} 里出现了 {word}");
             }
         }

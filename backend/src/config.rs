@@ -40,6 +40,31 @@ pub struct Config {
     pub thumbs_max_mb: u64,
     /// 给所有作品都存小图，而不只是浏览器取不到封面的那些。
     pub thumbs_all: bool,
+    /// 封面识别用的模型服务；三项都设置了才打开。
+    pub vision: Option<VisionConfig>,
+    /// 每轮抓取之后最多让模型看几张封面；0 表示不自动做。
+    pub vision_per_round: usize,
+    /// 一天最多让模型看几张封面。
+    pub vision_daily_max: usize,
+}
+
+/// 封面识别用的模型服务。
+#[derive(Clone, PartialEq, Eq)]
+pub struct VisionConfig {
+    /// OpenAI 兼容接口的地址，到 `/v1` 为止。
+    pub base: String,
+    pub key: String,
+    pub model: String,
+}
+
+impl std::fmt::Debug for VisionConfig {
+    // 密钥不进日志。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VisionConfig")
+            .field("base", &self.base)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -134,6 +159,28 @@ impl Config {
                 }
                 seconds => Some(Duration::from_secs(seconds)),
             };
+        let vision = match (
+            get("PARK_BACKEND_VISION_BASE"),
+            get("PARK_BACKEND_VISION_KEY"),
+            get("PARK_BACKEND_VISION_MODEL"),
+        ) {
+            (None, None, None) => None,
+            (Some(base), Some(key), Some(model)) => {
+                if !Url::parse(&base).is_ok_and(|url| url.scheme() == "https" && url.has_host()) {
+                    return Err(ConfigError::Invalid(
+                        "PARK_BACKEND_VISION_BASE",
+                        "要是 https 地址，例如 https://api.example.com/v1",
+                    ));
+                }
+                Some(VisionConfig { base, key, model })
+            }
+            _ => {
+                return Err(ConfigError::Invalid(
+                    "PARK_BACKEND_VISION_BASE",
+                    "封面识别要同时设置 VISION_BASE、VISION_KEY 和 VISION_MODEL",
+                ))
+            }
+        };
         Ok(Self {
             listen,
             database_url,
@@ -152,6 +199,9 @@ impl Config {
             thumbs_per_round: number("PARK_BACKEND_THUMBS_PER_ROUND", 200, 0, 5000)? as usize,
             thumbs_max_mb: number("PARK_BACKEND_THUMBS_MAX_MB", 2048, 16, 1_000_000)?,
             thumbs_all: flag("PARK_BACKEND_THUMBS_ALL")?,
+            vision,
+            vision_per_round: number("PARK_BACKEND_VISION_PER_ROUND", 100, 0, 2000)? as usize,
+            vision_daily_max: number("PARK_BACKEND_VISION_DAILY_MAX", 1000, 1, 100_000)? as usize,
         })
     }
 }
@@ -192,6 +242,12 @@ mod tests {
         // 封面小图默认只给浏览器取不到封面的作品做，并且有磁盘上限。
         assert!(!config.thumbs_all);
         assert_eq!((config.thumbs_per_round, config.thumbs_max_mb), (200, 2048));
+        // 封面识别不配置就不做；配置了也有每轮和每天的上限。
+        assert_eq!(config.vision, None);
+        assert_eq!(
+            (config.vision_per_round, config.vision_daily_max),
+            (100, 1000)
+        );
     }
 
     #[test]
@@ -237,6 +293,25 @@ mod tests {
         assert!(with(&[("PARK_BACKEND_CRAWL_PAGES", "9")]).is_err());
         assert!(with(&[("PARK_BACKEND_LISTEN", "8787")]).is_err());
         assert!(with(&[("PARK_BACKEND_THUMBS_MAX_MB", "1")]).is_err());
+        let vision = [
+            ("PARK_BACKEND_VISION_BASE", "https://models.example.com/v1"),
+            ("PARK_BACKEND_VISION_KEY", "demo-key"),
+            ("PARK_BACKEND_VISION_MODEL", "demo-vision"),
+        ];
+        let config = with(&vision).unwrap();
+        assert_eq!(config.vision.as_ref().unwrap().model, "demo-vision");
+        assert!(
+            !format!("{config:?}").contains("demo-key"),
+            "密钥不该出现在调试输出里"
+        );
+        // 只设一部分，或者不是 https：拒绝启动，而不是悄悄不做。
+        assert!(with(&vision[..2]).is_err());
+        assert!(with(&[
+            ("PARK_BACKEND_VISION_BASE", "http://models.example.com/v1"),
+            vision[1],
+            vision[2]
+        ])
+        .is_err());
         assert_eq!(
             with(&[("PARK_BACKEND_THUMBS_PER_ROUND", "0")])
                 .unwrap()

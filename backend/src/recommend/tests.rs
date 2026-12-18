@@ -26,6 +26,7 @@ fn catalog() -> Vec<Candidate> {
                         if n % 4 == 0 { "巨乳" } else { "其他" }.to_owned(),
                     ],
                     region: String::new(),
+                    skin: String::new(),
                     orientation: if n % 2 == 0 { "portrait" } else { "landscape" }.to_owned(),
                     hot_rank: (n < 10).then_some(n + 1),
                     hot_age_days: 0.0,
@@ -519,4 +520,54 @@ fn quality_combines_source_ranking_and_in_house_popularity() {
         ..base
     };
     assert!(both.quality() > popular.quality() && both.quality() > lower.quality());
+}
+
+#[test]
+fn skin_and_region_preferences_pull_matching_items_forward() {
+    // 同一个分类里，一半作品标了肤色和地域，另一半各标别的。
+    let mut catalog: Vec<Candidate> = catalog()
+        .into_iter()
+        .filter(|candidate| candidate.category == "adult")
+        .collect();
+    for (index, candidate) in catalog.iter_mut().enumerate() {
+        candidate.hot_rank = None;
+        // 按三条一组交错，避开和候选里别的属性（方向、新旧）的规律重合。
+        candidate.skin = if (index / 3) % 2 == 0 { "tan" } else { "fair" }.to_owned();
+        candidate.region = if index % 5 == 0 { "kr" } else { "western" }.to_owned();
+    }
+    let share = |profile: &Profile, wanted: fn(&Candidate) -> bool| {
+        let mut hits = 0;
+        let mut total = 0;
+        for seed in 0..40 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let page = recommend(profile, &catalog, 12, true, &mut rng);
+            total += page.picks.len();
+            hits += page
+                .picks
+                .iter()
+                .filter(|pick| wanted(&catalog[pick.index]))
+                .count();
+        }
+        hits as f32 / total as f32
+    };
+    let tan: fn(&Candidate) -> bool = |candidate| candidate.skin == "tan";
+    let neutral = veteran();
+    let mut fond = veteran();
+    fond.skins.insert("tan".into(), counter(25.0, 2.0, 40.0));
+    fond.skins.insert("fair".into(), counter(1.0, 12.0, 40.0));
+    let (before, after) = (share(&neutral, tan), share(&fond, tan));
+    assert!(
+        after > before + 0.1,
+        "喜欢小麦色之后占比应当明显上升：{before} → {after}"
+    );
+    // 不是一刀切：另一种肤色仍然会出现。
+    assert!(after < 0.95, "{after}");
+
+    // 浏览器给的离谱数字不该把排序带偏。
+    let mut broken = veteran();
+    broken
+        .skins
+        .insert("tan".into(), counter(f32::NAN, -5.0, f32::INFINITY));
+    let sane = share(&broken.sanitized(), tan);
+    assert!((sane - before).abs() < 0.15, "{before} → {sane}");
 }

@@ -21,6 +21,7 @@ use park_backend::{
     state::{AppState, Settings},
     tags::TagBook,
     urlpolicy::MediaUrlPolicy,
+    vision::{client::HttpModel, Vision},
     web::WebApp,
 };
 use tokio_util::sync::CancellationToken;
@@ -170,6 +171,7 @@ async fn run() -> Result<(), String> {
             thumbs_dir: Some(config.data_dir.join("thumbs")),
             thumbs_all: config.thumbs_all,
             thumbs_max_bytes: config.thumbs_max_mb * 1024 * 1024,
+            vision_daily_max: config.vision_daily_max,
             ..Settings::default()
         },
         tag_book,
@@ -178,6 +180,12 @@ async fn run() -> Result<(), String> {
         let app = WebApp::load(dir).map_err(|error| format!("读取前端页面失败：{error}"))?;
         tracing::info!(files = app.len(), dir = %dir.display(), "前端页面已读入");
         state.set_web(app);
+    }
+    if let Some(vision) = &config.vision {
+        let model = HttpModel::new(&vision.base, &vision.key, config.proxy.clone())
+            .map_err(|error| format!("封面识别的模型接不上：{error}"))?;
+        tracing::info!(model = %vision.model, "封面识别已打开");
+        state.set_vision(Vision::new(Arc::new(model), &vision.model));
     }
     jobs::sync_sources(&state)
         .await
@@ -190,6 +198,7 @@ async fn run() -> Result<(), String> {
             crawl_interval: config.crawl_interval,
             crawl_pages: config.crawl_pages,
             thumbs_per_round: config.thumbs_per_round,
+            vision_per_round: config.vision_per_round,
         },
         shutdown.clone(),
     ));
