@@ -25,6 +25,7 @@ use crate::{
     model::Way,
     open::{self, OpenError},
     play::{self, PlayError},
+    segments::{self, SegmentsError},
     state::AppState,
     store::play::{bump, Counter},
     thumbs,
@@ -169,8 +170,18 @@ pub async fn open_item(
             }
         }
         body["frames"] = json!(frames);
+        // 嵌入页用哪一档沙箱：和检查时用的是同一档。
+        body["frame_mode"] = json!(visible.embed_mode);
     }
     body["watch"] = match (visible.way, item.media_kind.as_str()) {
+        // 靠浏览器拼清单的作品：给地址表的入口。地址表在播放时才取，这里不碰源站。
+        (Way::Direct, "video" | "voice") if item.assembled => json!({
+            "way": "direct",
+            "play_url": format!("/api/v1/items/{}/segments{episode_query}", item.id),
+            "report_url": format!("/media/check/{}{episode_query}", item.id),
+            "format": "hls",
+            "qualities": [],
+        }),
         (Way::Direct, "video" | "voice") => {
             match play::resolve(&state, item, episode).await {
                 Ok(resolved) => {
@@ -347,6 +358,62 @@ pub async fn text(
             Err(ApiError::upstream("upstream_failed", "向源站取正文失败"))
         }
         Err(_) => Err(ApiError::upstream("no_text", "源站这次没有给出正文")),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SegmentsParams {
+    client: Option<String>,
+    /// 分集编号，不带就是第一集。
+    episode: Option<String>,
+}
+
+/// `GET /api/v1/items/{id}/segments`：一集的分片地址表。
+/// 只有地址和时长：浏览器自己拼出清单，分片由它直接向源站取。
+/// 只对运营方打开了拼装、并且探针测出分片能直连的源开放。
+pub async fn segments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ApiPath(id): ApiPath<i64>,
+    ApiQuery(params): ApiQuery<SegmentsParams>,
+) -> Result<Json<Value>, ApiError> {
+    let class = client_class(params.client.as_deref(), &headers)?;
+    let episode = params.episode.as_deref().unwrap_or(play::DEFAULT_EPISODE);
+    if episode.chars().count() > MAX_EPISODE_CHARS {
+        return Err(ApiError::bad_request("episode 太长"));
+    }
+    let visible = visible_item(&state, id, class).await?;
+    if !visible.item.assembled || visible.way != Way::Direct {
+        return Err(ApiError::not_found());
+    }
+    let source = visible.item.source_key.as_str();
+    match segments::resolve(&state, &visible.item, episode).await {
+        Ok(body) => {
+            if let Err(error) = bump(&state.db, source, class, Counter::Redirects).await {
+                tracing::warn!(%error, "播放计数没有记上");
+            }
+            Ok(Json(body))
+        }
+        Err(SegmentsError::Database(error)) => Err(error.into()),
+        Err(error) => {
+            if let Err(error) = bump(&state.db, source, class, Counter::ResolveErrors).await {
+                tracing::warn!(%error, "播放计数没有记上");
+            }
+            Err(match error {
+                SegmentsError::NoLines => {
+                    ApiError::upstream("no_direct_line", "源站这次没有给出可以拼装的播放清单")
+                }
+                SegmentsError::Rejected(code) => {
+                    tracing::info!(source, code, "播放清单拼不出来");
+                    ApiError::upstream("not_assemblable", "这条内容的播放清单拼不出来")
+                }
+                SegmentsError::Host(error) => {
+                    tracing::info!(code = %error.code, "向源站读播放清单失败");
+                    ApiError::upstream("upstream_failed", "向源站读播放清单失败")
+                }
+                SegmentsError::Database(_) => ApiError::internal(),
+            })
+        }
     }
 }
 

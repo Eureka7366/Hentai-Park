@@ -25,6 +25,9 @@ use park_backend::{
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
 
+/// 分片地址表的路径。路径里带“segment”的只允许这一条。
+const SEGMENT_TABLE: &str = "/api/v1/items/{id}/segments";
+
 /// 后台对外的全部路由。任何增删都要改这张表。
 const ROUTES: &[(&str, &str, EgressClass, Access)] = &[
     // 前端页面和它的脚本、样式、图标：启动时读进内存的固定文件。
@@ -66,6 +69,9 @@ const ROUTES: &[(&str, &str, EgressClass, Access)] = &[
         EgressClass::Json,
         Access::Public,
     ),
+    // 分片地址表：给“只差播放清单”的源用。只有地址和时长，清单由浏览器自己拼，
+    // 分片由浏览器直接向源站取；后台不发清单，也不读、不发任何一个分片。
+    ("GET", SEGMENT_TABLE, EgressClass::Json, Access::Public),
     // 封面小图：后台重新压过的小 JPEG，整个后台只有这一条路由发图片。
     ("GET", "/thumb/{id}", EgressClass::Thumbnail, Access::Public),
     (
@@ -248,6 +254,11 @@ fn route_inventory_is_exactly_what_was_reviewed() {
         for word in [
             "proxy", "relay", "stream", "segment", "playlist", "m3u8", "download",
         ] {
+            // 唯一的例外是分片地址表：它的名字如实说明它发的是什么，类别只能是接口数据。
+            if *path == SEGMENT_TABLE && word == "segment" {
+                assert_eq!(*class, EgressClass::Json);
+                continue;
+            }
             assert!(
                 !path.contains(word),
                 "{method} {path} 的路径里出现了 {word}"
@@ -1000,15 +1011,31 @@ fn source_code_has_no_way_to_forward_content() {
     assert_eq!(park_backend::vision::MAX_REPLY_BYTES, 4096);
 
     // 三、后台唯一能“读一段源站内容”的口子是 fetch_text（读播放清单文本，上限 2 MiB），
-    //     调用它的只有探针取样这一处；接口层一次也不调用。
+    //     调用它的只有两处：探针取样，和给“只差播放清单”的源整理分片地址表。
+    //     后者只把清单里的地址和时长整理成接口数据，不发清单本身；接口层一次也不调用。
     let callers: BTreeSet<&str> = files
         .iter()
         .filter(|(name, _)| !name.starts_with("src/host/"))
         .filter(|(_, text)| production(text).contains(".fetch_text("))
         .map(|(name, _)| name.as_str())
         .collect();
-    assert_eq!(callers, BTreeSet::from(["src/probe/mod.rs"]));
+    assert_eq!(
+        callers,
+        BTreeSet::from(["src/probe/mod.rs", "src/segments.rs"])
+    );
     assert_eq!(park_backend::hls::MAX_PLAYLIST_BYTES, 2 * MIB);
+    const { assert!(park_backend::segments::MAX_TABLE_BYTES < EgressClass::Json.max_bytes()) };
+    // 地址表的模块里没有任何能把清单原文或分片交出去的东西。
+    let table = production(
+        &files
+            .iter()
+            .find(|(name, _)| name == "src/segments.rs")
+            .unwrap()
+            .1,
+    );
+    for word in [".fetch_image(", "EXTM3U", "Body::", "Bytes"] {
+        assert!(!table.contains(word), "src/segments.rs 里出现了 {word}");
+    }
 
     //     另一个口子是 fetch_image（取封面原图，上限 5 MiB），调用它的只有做封面小图这一处。
     //     取回来的东西必须解码成静态图片、重新压成小 JPEG 才会落盘；发出去的每张不超过 120 KiB。

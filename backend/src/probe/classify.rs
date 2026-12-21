@@ -159,6 +159,12 @@ pub fn playlist_only(evidence: &Value) -> bool {
     reachable("peek_segment") && optional("peek_key") && optional("peek_init")
 }
 
+/// 这份证据是否说明浏览器能自己拼清单来播：除了“只差播放清单”，还要有脚本播放器
+/// 需要的媒体源扩展。
+pub fn assemblable(evidence: &Value) -> bool {
+    playlist_only(evidence) && evidence["hls"]["mse"] == true
+}
+
 /// 一台设备对一个样本的一次观察。
 #[derive(Clone, Debug)]
 pub struct Observation<'a> {
@@ -249,10 +255,12 @@ fn sample_kind(part: Part) -> SampleKind {
 /// 从一次检查的全部观察得出能力表。
 ///
 /// `body` 是这个源的正片部分（视频、音频或图片），`page_samples` 是取到了源站作品页地址的样本数。
+/// `assemble` 是运营方给这个源打开的开关：“只差播放清单”时让浏览器自己拼清单，算作直接播。
 /// 只为交回过结果的浏览器类别生成记录：没测过的类别没有记录，也就不展示。
 pub fn classify(
     body: Option<Part>,
     page_samples: usize,
+    assemble: bool,
     observations: &[Observation<'_>],
 ) -> Vec<NewCapability> {
     let mut by_class: BTreeMap<ClientClass, Vec<&Observation<'_>>> = BTreeMap::new();
@@ -334,6 +342,21 @@ pub fn classify(
         let playlist_only = way != Way::Direct
             && !hls.is_empty()
             && rescued as f64 >= hls.len() as f64 * PASS_RATIO;
+        // 打开了拼装的源：这些样本在这类浏览器上都能由脚本播放器拼出来播，算直接播。
+        // 探针没有真的拼一遍，所以可信度只到“可达”。
+        let assembled = assemble
+            && playlist_only
+            && matches!(part, Part::Video | Part::Audio)
+            && hls
+                .iter()
+                .filter(|observation| assemblable(observation.evidence))
+                .count() as f64
+                >= hls.len() as f64 * PASS_RATIO;
+        let (way, confidence) = if assembled {
+            (Way::Direct, Confidence::Reachable)
+        } else {
+            (way, confidence)
+        };
         if direct.tested() + embed.tested() == 0 && way == Way::Hidden {
             // 正片没有任何可用的观察：不下结论，留空。
             continue;
@@ -596,7 +619,7 @@ mod tests {
         ];
         let mut batch = observations.to_vec();
         batch.extend(vec![observations[1].clone(); 4]);
-        let rows = classify(Some(Part::Video), 5, &batch);
+        let rows = classify(Some(Part::Video), 5, false, &batch);
         assert_eq!(
             row(&rows, Part::Video, ClientClass::Desktop).unwrap().way,
             Way::External
@@ -657,7 +680,7 @@ mod tests {
                 &empty,
             ),
         ];
-        let rows = classify(Some(Part::Video), 1, &observations);
+        let rows = classify(Some(Part::Video), 1, false, &observations);
         let ios = row(&rows, Part::Video, ClientClass::Ios).unwrap();
         assert_eq!(
             (ios.way, ios.confidence),
@@ -693,6 +716,7 @@ mod tests {
         let rows = classify(
             Some(Part::Video),
             1,
+            false,
             &[
                 emulated(SampleKind::Cover, None, ClientClass::Ios),
                 emulated(SampleKind::Video, Some(Format::File), ClientClass::Ios),
@@ -720,6 +744,7 @@ mod tests {
         let rows = classify(
             Some(Part::Video),
             0,
+            false,
             &[
                 emulated(SampleKind::Video, Some(Format::File), ClientClass::Ios),
                 emulated(SampleKind::Video, Some(Format::File), ClientClass::Ios),
@@ -761,7 +786,7 @@ mod tests {
                 &empty,
             ),
         ];
-        let rows = classify(Some(Part::Video), 0, &observations);
+        let rows = classify(Some(Part::Video), 0, false, &observations);
         let android = row(&rows, Part::Video, ClientClass::Android).unwrap();
         assert_eq!(android.way, Way::Hidden);
         assert_eq!((android.tested, android.passed), (1, 0));
@@ -799,6 +824,7 @@ mod tests {
         let rows = classify(
             Some(Part::Video),
             1,
+            false,
             &[failing_video.clone(), cover.clone(), embed],
         );
         let video = row(&rows, Part::Video, ClientClass::Ios).unwrap();
@@ -810,6 +836,7 @@ mod tests {
         let rows = classify(
             Some(Part::Video),
             1,
+            false,
             &[failing_video.clone(), cover.clone()],
         );
         assert_eq!(
@@ -818,7 +845,7 @@ mod tests {
         );
 
         // 没有源站作品页，或者封面都显示不了：不展示。
-        let rows = classify(Some(Part::Video), 0, &[failing_video.clone(), cover]);
+        let rows = classify(Some(Part::Video), 0, false, &[failing_video.clone(), cover]);
         assert_eq!(
             row(&rows, Part::Video, ClientClass::Ios).unwrap().way,
             Way::Hidden
@@ -831,7 +858,7 @@ mod tests {
             Outcome::Failed,
             &empty,
         );
-        let rows = classify(Some(Part::Video), 1, &[failing_video, bad_cover]);
+        let rows = classify(Some(Part::Video), 1, false, &[failing_video, bad_cover]);
         assert_eq!(
             row(&rows, Part::Video, ClientClass::Ios).unwrap().way,
             Way::Hidden
@@ -871,7 +898,7 @@ mod tests {
                 &empty,
             ),
         ];
-        let rows = classify(Some(Part::Image), 1, &observations);
+        let rows = classify(Some(Part::Image), 1, false, &observations);
         assert_eq!(
             row(&rows, Part::Image, ClientClass::Ios).unwrap().way,
             Way::External
@@ -909,7 +936,7 @@ mod tests {
                 &stuck,
             ),
         ];
-        let rows = classify(Some(Part::Video), 0, &observations);
+        let rows = classify(Some(Part::Video), 0, false, &observations);
         let android = row(&rows, Part::Video, ClientClass::Android).unwrap();
         assert_eq!(android.way, Way::Hidden);
         assert!(android.playlist_only);
@@ -927,11 +954,67 @@ mod tests {
             Outcome::Played,
             &rescued,
         )];
-        let rows = classify(Some(Part::Video), 0, &playing);
+        let rows = classify(Some(Part::Video), 0, false, &playing);
         assert!(
             !row(&rows, Part::Video, ClientClass::Ios)
                 .unwrap()
                 .playlist_only
+        );
+    }
+
+    #[test]
+    fn assembly_turns_playlist_only_into_direct_only_when_switched_on() {
+        let scripted = json!({"hls": {"mse": true, "peek_segment": {"ok": true}}});
+        let no_mse = json!({"hls": {"mse": false, "peek_segment": {"ok": true}}});
+        let stuck = json!({"hls": {"mse": true, "peek_segment": {"ok": false}}});
+        let hls = Some(Format::Hls);
+        let failed = |client_class, evidence| {
+            observe(
+                SampleKind::Video,
+                hls,
+                client_class,
+                false,
+                Outcome::Failed,
+                evidence,
+            )
+        };
+        let observations = [
+            failed(ClientClass::Desktop, &scripted),
+            failed(ClientClass::Desktop, &scripted),
+            failed(ClientClass::Ios, &no_mse),
+            failed(ClientClass::Android, &stuck),
+        ];
+        // 开关关着：和以前一样，只是打上标记。
+        let rows = classify(Some(Part::Video), 0, false, &observations);
+        let desktop = row(&rows, Part::Video, ClientClass::Desktop).unwrap();
+        assert_eq!(desktop.way, Way::Hidden);
+        assert!(desktop.playlist_only);
+        // 开关开着：脚本播放器能拼出来的那类浏览器算直接播，可信度只到“可达”。
+        let rows = classify(Some(Part::Video), 0, true, &observations);
+        let desktop = row(&rows, Part::Video, ClientClass::Desktop).unwrap();
+        assert_eq!(desktop.way, Way::Direct);
+        assert_eq!(desktop.confidence, Confidence::Reachable);
+        assert!(desktop.playlist_only);
+        // 没有媒体源扩展的浏览器拼不了；分片取不到的更不行。
+        let ios = row(&rows, Part::Video, ClientClass::Ios).unwrap();
+        assert_eq!(ios.way, Way::Hidden);
+        assert!(ios.playlist_only);
+        let android = row(&rows, Part::Video, ClientClass::Android).unwrap();
+        assert_eq!(android.way, Way::Hidden);
+        assert!(!android.playlist_only);
+        // 图片源不受这个开关影响。
+        let image = [observe(
+            SampleKind::Image,
+            None,
+            ClientClass::Desktop,
+            false,
+            Outcome::Failed,
+            &scripted,
+        )];
+        let rows = classify(Some(Part::Image), 0, true, &image);
+        assert_eq!(
+            row(&rows, Part::Image, ClientClass::Desktop).unwrap().way,
+            Way::Hidden
         );
     }
 
@@ -957,7 +1040,7 @@ mod tests {
                 &empty,
             ),
         ];
-        assert!(classify(Some(Part::Video), 0, &observations).is_empty());
-        assert!(classify(None, 0, &observations).is_empty());
+        assert!(classify(Some(Part::Video), 0, false, &observations).is_empty());
+        assert!(classify(None, 0, false, &observations).is_empty());
     }
 }

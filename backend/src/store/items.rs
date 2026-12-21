@@ -38,6 +38,10 @@ pub struct ItemRow {
     #[sqlx(default)]
     #[serde(skip)]
     pub frame_blocked: bool,
+    /// 这条作品在当前浏览器上靠浏览器自己拼清单来播（见 `crate::segments`）。
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub assembled: bool,
     pub source_key: String,
     pub source_item_id: String,
     pub media_kind: String,
@@ -262,7 +266,10 @@ const VISIBLE: &str = "
 const ROW: &str =
     "i.*, coalesce(playback.way, body.way) as way,
      case when playback.way is null then body.confidence else 'reachable' end as confidence,
-     coalesce(body.evidence->>'frame_blocked' = 'true' and body.way <> 'embed' and playback.way is null, false) as frame_blocked, (cover.way is not distinct from 'direct') as cover_direct";
+     coalesce(body.evidence->>'frame_blocked' = 'true' and body.way <> 'embed' and playback.way is null, false) as frame_blocked,
+     coalesce(body.playlist_only and body.way = 'direct' and playback.way is null
+              and i.media_kind in ('video','voice'), false) as assembled,
+     (cover.way is not distinct from 'direct') as cover_direct";
 
 /// 最新列表：按最近见到的时间倒序。只包含当前这类浏览器看得到的作品。
 pub async fn feed(pool: &PgPool, query: &FeedQuery<'_>) -> Result<Vec<FeedRow>, sqlx::Error> {

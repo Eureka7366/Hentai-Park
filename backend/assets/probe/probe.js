@@ -16,8 +16,10 @@
   const IMAGE_SECONDS = 15;
   const FETCH_SECONDS = 12;
   const PLAYLIST_BYTES = 512 * 1024;
-  // 嵌入页按正式环境同样的限制打开：不能跳走整个页面，不能弹窗。
+  // 嵌入页按正式环境同样的限制打开：不能跳走整个页面。严格档不能弹窗、不带来路；
+  // 运营方给这个源打开了宽松档时，另外放行弹窗和表单，并带上本站的来路。
   const EMBED_SANDBOX = "allow-scripts allow-same-origin allow-presentation";
+  const EMBED_SANDBOX_RELAXED = `${EMBED_SANDBOX} allow-popups allow-popups-to-escape-sandbox allow-forms`;
   const EMBED_ALLOW = "autoplay; fullscreen; encrypted-media; picture-in-picture";
 
   const KIND_LABELS = { cover: "封面", image: "图片", video: "视频", audio: "音频", embed: "嵌入页" };
@@ -484,10 +486,11 @@
 
   function embedFrame(sample) {
     const frame = document.createElement("iframe");
-    frame.setAttribute("sandbox", EMBED_SANDBOX);
+    const relaxed = state.run && state.run.source.embed_mode === "relaxed";
+    frame.setAttribute("sandbox", relaxed ? EMBED_SANDBOX_RELAXED : EMBED_SANDBOX);
     frame.setAttribute("allow", EMBED_ALLOW);
     frame.setAttribute("allowfullscreen", "");
-    frame.referrerPolicy = "no-referrer";
+    frame.referrerPolicy = relaxed ? "strict-origin" : "no-referrer";
     frame.title = "源站的嵌入播放页";
     frame.src = sample.url;
     return frame;

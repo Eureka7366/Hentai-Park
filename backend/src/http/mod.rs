@@ -128,6 +128,13 @@ pub fn route_table() -> Vec<Route> {
         ),
         route(
             Method::GET,
+            "/api/v1/items/{id}/segments",
+            Json,
+            Public,
+            get(open::segments),
+        ),
+        route(
+            Method::GET,
             "/thumb/{id}",
             Thumbnail,
             Public,
@@ -468,6 +475,8 @@ pub struct Visible {
     /// 这类浏览器能直接向源站取封面。
     pub cover_direct: bool,
     pub embed_template: Option<String>,
+    /// 嵌入页的沙箱档位：`strict` 或 `relaxed`。
+    pub embed_mode: String,
     pub verified_embed: Option<String>,
 }
 
@@ -525,6 +534,9 @@ pub async fn visible_item(
             },
         )
     });
+    item.assembled = playback.is_none()
+        && matches!(item.media_kind.as_str(), "video" | "voice")
+        && find(part).is_some_and(|row| row.way == "direct" && row.playlist_only);
     item.frame_blocked = playback.is_none()
         && find(part)
             .is_some_and(|row| row.way != "embed" && row.evidence.0["frame_blocked"] == true);
@@ -543,6 +555,7 @@ pub async fn visible_item(
                 confidence,
                 cover_direct,
                 embed_template: source.embed_template,
+                embed_mode: source.embed_mode,
                 verified_embed: playback
                     .and_then(|p| p.1)
                     .and_then(|url| state.url_policy.check(&url))

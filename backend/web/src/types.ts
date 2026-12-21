@@ -59,7 +59,7 @@ export type Watch =
   | { way: "direct"; pages_url: string }
   | { way: "direct"; text_url: string }
   | { way: "direct"; error: string }
-  | { way: "embed"; url: string }
+  | { way: "embed"; url: string; mode?: "strict" | "relaxed" }
   | { way: "external"; url: string | null };
 
 export interface Opened extends Tile {
@@ -68,6 +68,8 @@ export interface Opened extends Tile {
   source_url: string | null;
   watch: Watch;
   frames?: string[];
+  /** 嵌入页用哪一档沙箱。 */
+  frame_mode?: "strict" | "relaxed";
   alternatives?: { url: string; format: "file" | "hls"; quality: number }[];
 }
 

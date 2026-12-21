@@ -122,6 +122,7 @@ function Slide(props: { tile: Tile; index: number; playing: boolean; onNext: () 
   const article = tile.kind === "article";
   const embedded = tile.way === "embed";
   const [frame, setFrame] = useState("");
+  const [frameMode, setFrameMode] = useState<"strict" | "relaxed">("strict");
   const playable = !embedded && (audio || tile.kind === "video");
   const [excerpt, setExcerpt] = useState("");
   const [images, setImages] = useState<PageList["pages"]>([]);
@@ -204,8 +205,9 @@ function Slide(props: { tile: Tile; index: number; playing: boolean; onNext: () 
     if (article) return;
     if (embedded) {
       const controller = new AbortController();
-      open(tile.id, "", controller.signal).then(({ watch }) => {
+      open(tile.id, "", controller.signal).then(({ watch, frame_mode }) => {
         if (controller.signal.aborted) return;
+        setFrameMode(frame_mode ?? "strict");
         if (watch.way === "embed") setFrame(watch.url);
         else setFailed(true);
       }, () => { if (!controller.signal.aborted) setFailed(true); });
@@ -337,7 +339,7 @@ function Slide(props: { tile: Tile; index: number; playing: boolean; onNext: () 
           onTimeUpdate={onTime}
         />
       )}
-      {playing && embedded && frame && <SourceFrame src={frame} title={tile.title} />}
+      {playing && embedded && frame && <SourceFrame src={frame} title={tile.title} mode={frameMode} />}
       {fast && <span class="speed-hint">2× 快进</span>}
       {article && <a class="article-surface" href={props.href} aria-label="打开全文" />}
       {!embedded && !novel && !article && <button ref={surface} type="button" class="slide-surface"

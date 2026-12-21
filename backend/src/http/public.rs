@@ -136,7 +136,10 @@ pub async fn item(
             }
             probe::embed_url(template, &visible.item.source_item_id, &state.url_policy)
         });
-        body["embed"] = json!({"url": visible.verified_embed.or_else(|| url.map(String::from))});
+        body["embed"] = json!({
+            "url": visible.verified_embed.or_else(|| url.map(String::from)),
+            "mode": visible.embed_mode,
+        });
     }
     Ok(Json(body))
 }
@@ -204,7 +207,12 @@ pub(super) fn tile(
     }
     if way == Way::Direct && matches!(item.media_kind.as_str(), "video" | "voice") {
         tile["play"] = json!({
-            "url": format!("/media/play/{}", item.id),
+            // 靠浏览器拼清单的作品给地址表的入口，其余给跳转入口。
+            "url": if item.assembled {
+                format!("/api/v1/items/{}/segments", item.id)
+            } else {
+                format!("/media/play/{}", item.id)
+            },
             "report_url": format!("/media/check/{}", item.id),
         });
     }

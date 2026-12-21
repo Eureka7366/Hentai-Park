@@ -72,12 +72,75 @@ pub async fn delete(pool: &PgPool, item_id: i64, episode: &str) -> Result<(), sq
 
 /// 清掉过期的缓存行。
 pub async fn purge_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    Ok(
-        sqlx::query("delete from play_urls where expires_at < now()")
-            .execute(pool)
-            .await?
-            .rows_affected(),
+    let urls = sqlx::query("delete from play_urls where expires_at < now()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+    let segments = sqlx::query("delete from play_segments where expires_at < now()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(urls + segments)
+}
+
+/// 还没过期的分片地址表。
+pub async fn get_segments(
+    pool: &PgPool,
+    item_id: i64,
+    episode: &str,
+) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    let row: Option<(Json<serde_json::Value>,)> = sqlx::query_as(
+        "select body from play_segments
+         where item_id = $1 and episode = $2 and expires_at > now() + interval '5 seconds'",
     )
+    .bind(item_id)
+    .bind(episode)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(body,)| body.0))
+}
+
+pub async fn put_segments(
+    pool: &PgPool,
+    item_id: i64,
+    episode: &str,
+    body: &serde_json::Value,
+    expires_at: OffsetDateTime,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "insert into play_segments (item_id, episode, body, resolved_at, expires_at)
+         values ($1, $2, $3, now(), $4)
+         on conflict (item_id, episode) do update set
+             body = excluded.body, resolved_at = excluded.resolved_at, expires_at = excluded.expires_at",
+    )
+    .bind(item_id)
+    .bind(episode)
+    .bind(Json(body))
+    .bind(expires_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 作废一条分片地址表。刚取的（不到 `cooldown_secs` 秒）不动，避免重复打扰源站。
+pub async fn delete_segments(
+    pool: &PgPool,
+    item_id: i64,
+    episode: &str,
+    cooldown_secs: f64,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "delete from play_segments
+         where item_id = $1 and episode = $2
+           and resolved_at < now() - make_interval(secs => $3)",
+    )
+    .bind(item_id)
+    .bind(episode)
+    .bind(cooldown_secs)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        > 0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

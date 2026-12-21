@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ApiError, open, pages, playUrl, reportBroken, sendEvents, text } from "../api";
 import { ImageArrows } from "../components/ImageArrows";
 import { SourceFrame } from "../components/SourceFrame";
+import { openBeside } from "../sourceWindow";
 import { flipFavourite } from "../components/Grid";
 import { Notice, Spinner } from "../components/Status";
 import { type Route, closeItem, tabHref, useStorage } from "../hooks";
@@ -138,7 +139,7 @@ export function Detail({ id, route }: { id: number; route: Route }) {
               )}
               {item.description && <p class="detail-description">{item.description}</p>}
               {item.source_url && (
-                <a class="button is-quiet" href={item.source_url} target="_blank" rel="noopener noreferrer" onClick={markEngaged}>
+                <a class="button is-quiet" href={item.source_url} target="_blank" rel="noopener noreferrer" onClick={(event) => { markEngaged(); openBeside(event); }}>
                   <Icon name="external" width="16" height="16" />
                   去源站看
                 </a>
@@ -168,12 +169,12 @@ function Stage(props: {
   if (frame >= 0 && frames[frame]) {
     return (
       <div class="stage">
-        <SourceFrame src={frames[frame]} title={item.title} page={frames[frame] === item.source_url} />
+        <SourceFrame src={frames[frame]} title={item.title} page={frames[frame] === item.source_url} mode={item.frame_mode} />
         <div class="frame-tools">
           <span>由源站提供播放，可能需要点击播放键</span>
           {frames.length > 1 && <button class="button" type="button" onClick={() => setFrame((frame + 1) % frames.length)}>切换页面</button>}
           {watch.way !== "embed" && <button class="button" type="button" onClick={() => setFrame(-1)}>返回</button>}
-          {item.source_url && <a class="button" href={item.source_url} target="_blank" rel="noopener noreferrer">去源站看</a>}
+          {item.source_url && <a class="button" href={item.source_url} target="_blank" rel="noopener noreferrer" onClick={openBeside}>去源站看</a>}
         </div>
       </div>
     );
@@ -187,7 +188,7 @@ function Stage(props: {
             <p>{frames.length ? "可以尝试在这里打开源站播放器" : "这条内容暂时只能去源站看"}</p>
             {tryFrame}
             {watch.url ? (
-              <a class="button is-primary" href={watch.url} target="_blank" rel="noopener noreferrer" onClick={props.onEngaged}>
+              <a class="button is-primary" href={watch.url} target="_blank" rel="noopener noreferrer" onClick={(event) => { props.onEngaged(); openBeside(event); }}>
                 <Icon name="external" width="16" height="16" />
                 去源站看
               </a>

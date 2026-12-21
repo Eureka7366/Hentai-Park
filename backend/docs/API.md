@@ -49,6 +49,7 @@
 | GET | `/api/v1/items/{id}/open` | 公开 | `json` |
 | GET | `/api/v1/items/{id}/pages` | 公开 | `json` |
 | GET | `/api/v1/items/{id}/text` | 公开 | `json` |
+| GET | `/api/v1/items/{id}/segments` | 公开 | `json` |
 | GET | `/thumb/{id}` | 公开 | `thumbnail` |
 | POST | `/api/v1/items/lookup` | 公开 | `json` |
 | POST | `/api/v1/recommend` | 公开 | `json` |
@@ -163,7 +164,7 @@
 `way` 是 `embed` 时多一个字段：
 
 ```json
-{"embed": {"url": "https://www.example.net/embed/e1"}}
+{"embed": {"url": "https://www.example.net/embed/e1", "mode": "strict"}}
 ```
 
 `url` 由管理员为这个源填写的嵌入页模板生成；没有模板的源是 `null`。要现取嵌入页和作品页链接，用 [`GET /api/v1/items/{id}/open`](#get-apiv1itemsidopen)。
@@ -278,11 +279,11 @@
 
 | 形状 | 含义 |
 | --- | --- |
-| `{"way": "direct", "play_url", "report_url", "format", "qualities"}` | 视频或音声，能直接播。把 `play_url` 交给播放元素；`format` 是 `file`、`hls` 或 `null`（不知道） |
+| `{"way": "direct", "play_url", "report_url", "format", "qualities"}` | 视频或音声，能直接播。把 `play_url` 交给播放元素；`format` 是 `file`、`hls` 或 `null`（不知道）。`play_url` 形如 `/api/v1/items/{id}/segments` 时不是媒体地址，而是分片地址表，见下 |
 | `{"way": "direct", "pages_url"}` | 图集或漫画，图片能直连。向 `pages_url` 取图片地址 |
 | `{"way": "direct", "text_url"}` | 小说。向 `text_url` 取正文；`episodes` 是章节目录 |
 | `{"way": "direct", "error"}` | 本应能直接播，但这次没取到地址。`error` 是给人看的原因 |
-| `{"way": "embed", "url"}` | 嵌入源站自己的播放器。`url` 来自源的嵌入页模板，没有模板时向插件现取 |
+| `{"way": "embed", "url"}` | 嵌入源站自己的播放器。`url` 来自源的嵌入页模板，没有模板时向插件现取。回应顶层另有 `frame_mode`（`strict` 或 `relaxed`），决定嵌入框的沙箱档位 |
 | `{"way": "external", "url"}` | 只能去源站看。`url` 是作品页，取不到时是 `null` |
 
 ### `GET /api/v1/items/{id}/pages`
@@ -322,6 +323,22 @@
 前端界面（`web/` 的构建产物）。只有配置了 `PARK_BACKEND_WEB_DIR` 才有，否则都是 404。文件在启动时读进内存：`index.html`、根目录下的图标和清单、`assets/` 下的脚本、样式和字体。目录里别的文件（图片、视频等）不会被装载，也就发不出去。
 
 首页带页面安全策略：脚本和样式只能来自本站，不允许内联；图片、视频、嵌入页放开到 `https:`，因为它们本来就是浏览器直接向源站取的。页面是固定的，不含任何用户数据。
+
+### `GET /api/v1/items/{id}/segments`
+
+只对打开了“拼清单”的源里、判为直接播的视频和音声有效，其余回 404。参数：`client`，`episode`。回一份分片地址表，浏览器据此在本地拼出播放清单；后台不发清单原文，也不取分片。
+
+```json
+{
+  "target": 6, "sequence": 0,
+  "prefix": "https://cdn.example.com/v/1/", "suffix": ".ts",
+  "keys": [{"url": "https://cdn.example.com/v/1/key", "iv": null}],
+  "maps": [],
+  "segments": [{"u": "0", "d": 6.0, "k": 0}, {"u": "1", "d": 4.2, "k": 0}]
+}
+```
+
+分片地址是 `prefix + u + suffix`。`k`、`m` 是 `keys`、`maps` 的下标，`r` 是字节范围，`x` 标记不连续点，都可省略。错误都是 502：`no_direct_line`（没有可用线路）、`not_assemblable`（直播、带保护、过大或地址不合规）、`upstream_failed`（读清单失败）。播放失败时向 `report_url` 上报，后台会丢掉缓存的表。
 
 ## 播放入口
 
@@ -639,7 +656,7 @@ Prometheus 文本格式的监控指标。
 
 ### `PATCH /api/v1/admin/sources/{key}`
 
-修改一个源的设置。两个字段都可以省略；出现不认识的字段回 400。回应是修改后的源（不含能力表等附加字段）。
+修改一个源的设置。字段都可以省略；出现不认识的字段回 400。回应是修改后的源（不含能力表等附加字段）。
 
 ```json
 {"crawl_enabled": true, "embed_template": "https://www.example.net/embed/{id}"}
@@ -649,6 +666,8 @@ Prometheus 文本格式的监控指标。
 | --- | --- |
 | `crawl_enabled` | 是否参与定时抓取。不在收录范围内的源不能打开（409，`not_eligible`） |
 | `embed_template` | 源站官方嵌入播放页的地址模板：HTTPS 地址。`{id}` 代表作品编号，`{episode}` 代表已知分集编号，至少包含其中一个。单独填写 `{page}` 可测试经过地址校验的源站作品页。`null` 或空字符串表示清除 |
+| `embed_mode` | 嵌入框的沙箱档位：`strict`（默认）或 `relaxed`（多放开弹窗和表单，来路只带本站域名）。其他值回 400。改后需重新检查 |
+| `assemble_playlists` | 布尔。打开后，“只差播放清单”的源改判为直接播，由浏览器按分片地址表拼清单。改后需重新检查 |
 
 ### `POST /api/v1/admin/sources/{key}/crawl`
 

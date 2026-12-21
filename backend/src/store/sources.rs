@@ -28,6 +28,10 @@ pub struct SourceRow {
     pub admitted_at: Option<OffsetDateTime>,
     pub crawl_enabled: bool,
     pub embed_template: Option<String>,
+    /// 嵌入页的沙箱档位：`strict` 或 `relaxed`。
+    pub embed_mode: String,
+    /// 是否让浏览器自己拼“只差播放清单”的源的清单。
+    pub assemble_playlists: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -198,6 +202,31 @@ pub async fn set_crawl_enabled(
             .bind(enabled)
             .execute(pool)
             .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn set_embed_mode(pool: &PgPool, key: &str, mode: &str) -> Result<bool, sqlx::Error> {
+    let result =
+        sqlx::query("update sources set embed_mode = $2, updated_at = now() where key = $1")
+            .bind(key)
+            .bind(mode)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn set_assemble_playlists(
+    pool: &PgPool,
+    key: &str,
+    enabled: bool,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "update sources set assemble_playlists = $2, updated_at = now() where key = $1",
+    )
+    .bind(key)
+    .bind(enabled)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 

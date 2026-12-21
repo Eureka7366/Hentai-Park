@@ -1413,3 +1413,255 @@ async fn runner_network_observations_refine_the_verdict() {
         "reachable"
     );
 }
+
+/// 清单要来路、分片开放的一个源：两条点播，各有一份主清单和一份分段清单。
+fn gated_fixture() -> Value {
+    let media = |id: &str| {
+        json!({
+            "contentType": "application/vnd.apple.mpegurl",
+            "text": format!(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example.com/{id}/key.bin\",IV=0x01\n#EXTINF:4.0,\nseg-000.ts?sign=abc\n#EXTINF:3.5,\nseg-001.ts?sign=abc\n#EXT-X-ENDLIST\n"
+            ),
+        })
+    };
+    let master = json!({
+        "contentType": "application/vnd.apple.mpegurl",
+        "text": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1400000,RESOLUTION=1280x720\n720/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=3840x2160\n2160/index.m3u8\n",
+    });
+    let line = |id: &str| {
+        json!([{
+            "quality": 720, "format": "hls",
+            "url": format!("https://gate.example.com/{id}/master.m3u8"),
+            "headers": {"Referer": "https://www.example.com/"},
+        }])
+    };
+    json!({
+        "sources": [{
+            "key": "demo-gated",
+            "name": "演示清单站",
+            "type": "video",
+            "category": "adult",
+            "feeds": ["latest"],
+            "defaultFeed": "latest",
+            "items": [
+                {"id": "g1", "title": "清单演示一", "cover": "https://img.example.com/c/g1.jpg"},
+                {"id": "g2", "title": "清单演示二", "cover": "https://img.example.com/c/g2.jpg"}
+            ],
+            "details": {
+                "g1": {"id": "g1", "title": "清单演示一", "url": "https://www.example.com/watch/g1"},
+                "g2": {"id": "g2", "title": "清单演示二", "url": "https://www.example.com/watch/g2"}
+            },
+            "videos": {"g1": line("g1"), "g2": line("g2")}
+        }],
+        "texts": {
+            "https://gate.example.com/g1/master.m3u8": master,
+            "https://gate.example.com/g2/master.m3u8": master,
+            "https://gate.example.com/g1/720/index.m3u8": media("g1"),
+            "https://gate.example.com/g2/720/index.m3u8": media("g2"),
+        }
+    })
+}
+
+/// 设备上清单取不到，但后台读到的清单里的分片和密钥，脚本不带来路也能取到。
+fn gated_evidence(sample: &Value) -> Value {
+    match sample["kind"].as_str().unwrap() {
+        "cover" => json!({"element": {"event": "loaded"}}),
+        _ => json!({"hls": {
+            "native": {"event": "error"}, "mse": true,
+            "playlist": {"ok": false, "status": 403},
+            "peek_segment": {"ok": true, "status": 206},
+            "peek_key": {"ok": true, "status": 200},
+        }}),
+    }
+}
+
+#[tokio::test]
+async fn gated_playlists_are_assembled_by_the_browser_only_when_switched_on() {
+    let Some(app) = TestApp::start(gated_fixture(), Settings::default()).await else {
+        return;
+    };
+    let source = "/api/v1/admin/sources/demo-gated";
+    crawl(&app, "demo-gated").await;
+    let (run, token, samples) = start_run(&app, "demo-gated").await;
+    assert!(samples.iter().any(|sample| sample["format"] == "hls"));
+    submit(
+        &app,
+        &run,
+        &token,
+        "desktop",
+        "device-desktop-1",
+        evidence_for(&samples, gated_evidence),
+    )
+    .await;
+
+    // 开关关着：和以前一样，归到去源站看，只打上“只差播放清单”的标记。
+    assert_eq!(evaluate(&app, &run).await.status, StatusCode::OK);
+    let rows = stored_capabilities(&app, "demo-gated").await;
+    let video = capability(&rows, "video", "desktop");
+    assert_eq!(video["way"], "external");
+    assert_eq!(video["playlist_only"], true);
+    assert_eq!(
+        set_status(&app, "demo-gated", "admitted").await.status,
+        StatusCode::OK
+    );
+    let g1 = item_id(&app, "demo-gated", "g1").await;
+    let table = format!("/api/v1/items/{g1}/segments?client=desktop");
+    assert_eq!(app.get(&table).await.status, StatusCode::NOT_FOUND);
+
+    // 打开开关，重新写入能力表：电脑上算直接播，可信度只到“可达”。
+    let patched = app
+        .admin(
+            Method::PATCH,
+            source,
+            Some(json!({"assemble_playlists": true})),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{:?}", patched.json());
+    assert_eq!(patched.json()["assemble_playlists"], true);
+    assert_eq!(evaluate(&app, &run).await.status, StatusCode::OK);
+    let rows = stored_capabilities(&app, "demo-gated").await;
+    let video = capability(&rows, "video", "desktop");
+    assert_eq!(video["way"], "direct");
+    assert_eq!(video["confidence"], "reachable");
+    assert_eq!(video["playlist_only"], true);
+
+    // 列表和打开作品给的都是地址表的入口，不是跳转入口。
+    let feed = app.get("/api/v1/feed?client=desktop").await.json();
+    let tile = feed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == g1)
+        .expect("推荐流里应当有这条作品");
+    assert_eq!(tile["way"], "direct");
+    assert_eq!(tile["play"]["url"], format!("/api/v1/items/{g1}/segments"));
+    let before = (app.host.calls("videos"), app.host.calls("fetch_text"));
+    let opened = app
+        .get(&format!("/api/v1/items/{g1}/open?client=desktop"))
+        .await
+        .json();
+    assert_eq!(opened["watch"]["way"], "direct");
+    assert_eq!(opened["watch"]["format"], "hls");
+    assert_eq!(
+        opened["watch"]["play_url"],
+        format!("/api/v1/items/{g1}/segments")
+    );
+    // 打开作品不读清单；播放时才读。
+    assert_eq!(app.host.calls("fetch_text"), before.1);
+
+    // 地址表：选了不高于 1080 的那一档，只有地址和时长；共同的开头和结尾只写一次。
+    let reply = app.get(&table).await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.json());
+    assert_eq!(reply.header(header::CONTENT_TYPE), Some("application/json"));
+    let body = reply.json();
+    assert_eq!(body["prefix"], "https://gate.example.com/g1/720/");
+    assert_eq!(body["suffix"], "?sign=abc");
+    assert_eq!(body["target"], 4);
+    assert_eq!(
+        body["segments"],
+        json!([{"u": "seg-000.ts", "d": "4.0", "k": 0}, {"u": "seg-001.ts", "d": "3.5", "k": 0}])
+    );
+    assert_eq!(
+        body["keys"],
+        json!([{"url": "https://keys.example.com/g1/key.bin", "iv": "0x01"}])
+    );
+    assert!(
+        !String::from_utf8_lossy(&reply.body).contains("EXTM3U"),
+        "后台不发清单本身"
+    );
+    // 读了主清单和选中的那一档，各一次；再来一次用的是缓存。
+    assert_eq!(app.host.calls("fetch_text"), before.1 + 2);
+    assert_eq!(app.get(&table).await.status, StatusCode::OK);
+    assert_eq!(app.host.calls("fetch_text"), before.1 + 2);
+    assert_eq!(app.host.calls("videos"), before.0 + 1);
+
+    // 没测过的浏览器类别看不到，也拿不到地址表。
+    let ios = format!("/api/v1/items/{g1}/segments?client=ios");
+    assert_eq!(app.get(&ios).await.status, StatusCode::NOT_FOUND);
+
+    // 播放器上报失败：刚取的不动，不重复打扰源站。
+    let report = app
+        .post(&format!("/media/check/{g1}?client=desktop"), None)
+        .await;
+    assert_eq!(report.status, StatusCode::OK, "{:?}", report.json());
+    assert_eq!(report.json()["status"], "too_soon");
+
+    // 关掉开关再写入：回到去源站看，地址表的入口随之关闭。
+    let patched = app
+        .admin(
+            Method::PATCH,
+            source,
+            Some(json!({"assemble_playlists": false})),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK);
+    assert_eq!(evaluate(&app, &run).await.status, StatusCode::OK);
+    let rows = stored_capabilities(&app, "demo-gated").await;
+    assert_eq!(capability(&rows, "video", "desktop")["way"], "external");
+    assert_eq!(app.get(&table).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn embed_mode_is_set_per_source_and_reaches_the_probe_and_the_player() {
+    let Some(app) = TestApp::start(fixture(), Settings::default()).await else {
+        return;
+    };
+    let source = "/api/v1/admin/sources/demo-embed";
+    let shown = app.admin(Method::GET, source, None).await.json();
+    assert_eq!(shown["embed_mode"], "strict");
+    let rejected = app
+        .admin(Method::PATCH, source, Some(json!({"embed_mode": "open"})))
+        .await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    let patched = app
+        .admin(
+            Method::PATCH,
+            source,
+            Some(json!({
+                "embed_mode": "relaxed",
+                "embed_template": "https://player.example.net/embed/{id}",
+            })),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{:?}", patched.json());
+    assert_eq!(patched.json()["embed_mode"], "relaxed");
+
+    // 检查页拿到的是同一档，嵌入页按正式播放时的样子来测。
+    crawl(&app, "demo-embed").await;
+    let (run, token, samples) = start_run(&app, "demo-embed").await;
+    let listed = app
+        .get(&format!("/api/v1/probe/runs/{run}?token={token}"))
+        .await
+        .json();
+    assert_eq!(listed["source"]["embed_mode"], "relaxed");
+    submit(
+        &app,
+        &run,
+        &token,
+        "desktop",
+        "device-desktop-1",
+        evidence_for(&samples, |sample| match sample["kind"].as_str().unwrap() {
+            "cover" => json!({"element": {"event": "loaded"}}),
+            "embed" => json!({"manual": "yes"}),
+            _ => failing_evidence(sample),
+        }),
+    )
+    .await;
+    assert_eq!(evaluate(&app, &run).await.status, StatusCode::OK);
+    assert_eq!(
+        set_status(&app, "demo-embed", "admitted").await.status,
+        StatusCode::OK
+    );
+    let e1 = item_id(&app, "demo-embed", "e1").await;
+    let opened = app
+        .get(&format!("/api/v1/items/{e1}/open?client=desktop"))
+        .await
+        .json();
+    assert_eq!(opened["watch"]["way"], "embed");
+    assert_eq!(opened["frame_mode"], "relaxed");
+    let item = app
+        .get(&format!("/api/v1/items/{e1}?client=desktop"))
+        .await
+        .json();
+    assert_eq!(item["embed"]["mode"], "relaxed");
+}

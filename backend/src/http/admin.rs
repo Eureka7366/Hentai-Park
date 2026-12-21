@@ -177,6 +177,10 @@ pub struct SourcePatch {
     /// 源站官方嵌入播放页的地址模板；`null` 表示清除。
     #[serde(default, deserialize_with = "present")]
     embed_template: Option<Option<String>>,
+    /// 嵌入页的沙箱档位：`strict` 或 `relaxed`。改了之后要重新检查。
+    embed_mode: Option<String>,
+    /// 让浏览器自己拼“只差播放清单”的源的清单。改了之后要重新写入能力表。
+    assemble_playlists: Option<bool>,
 }
 
 /// 修改一个源的设置：是否定时抓取、嵌入页的地址模板。
@@ -210,6 +214,15 @@ pub async fn update_source(
             }
         }
         store::sources::set_embed_template(&state.db, &key, template.as_deref()).await?;
+    }
+    if let Some(mode) = patch.embed_mode.as_deref() {
+        if !matches!(mode, "strict" | "relaxed") {
+            return Err(ApiError::bad_request("embed_mode 只能是 strict 或 relaxed"));
+        }
+        store::sources::set_embed_mode(&state.db, &key, mode).await?;
+    }
+    if let Some(enabled) = patch.assemble_playlists {
+        store::sources::set_assemble_playlists(&state.db, &key, enabled).await?;
     }
     let row = store::sources::get(&state.db, &key)
         .await?

@@ -320,7 +320,8 @@ pub async fn preview(state: &AppState, run: &RunRow) -> Result<Vec<NewCapability
         Part::for_media_kind(&source.kind),
         Some(Part::Video | Part::Audio)
     ) {
-        let mut rows = classify::classify(None, page_samples, &observations);
+        let mut rows =
+            classify::classify(None, page_samples, source.assemble_playlists, &observations);
         let kinds: Vec<(i64,String)> = sqlx::query_as(
             "select distinct i.id,i.media_kind from items i join probe_samples s on s.item_id=i.id where s.run_id=$1")
             .bind(run.id).fetch_all(&state.db).await?;
@@ -354,7 +355,7 @@ pub async fn preview(state: &AppState, run: &RunRow) -> Result<Vec<NewCapability
                 })
                 .collect();
             rows.extend(
-                classify::classify(Some(part), count, &subset)
+                classify::classify(Some(part), count, source.assemble_playlists, &subset)
                     .into_iter()
                     .filter(|row| row.part == part),
             );
@@ -365,12 +366,13 @@ pub async fn preview(state: &AppState, run: &RunRow) -> Result<Vec<NewCapability
         return Ok(classify::classify(
             Part::for_media_kind(&source.kind),
             page_samples,
+            source.assemble_playlists,
             &observations,
         ));
     }
     // 小说：封面按浏览器测到的算；正文由后台发，发起检查时已经确认过取得到，
     // 所以三类浏览器都能看。
-    let mut rows = classify::classify(None, page_samples, &observations);
+    let mut rows = classify::classify(None, page_samples, source.assemble_playlists, &observations);
     rows.extend(ClientClass::ALL.iter().map(|&client_class| NewCapability {
         part: Part::Text,
         client_class,

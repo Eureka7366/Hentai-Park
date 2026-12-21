@@ -144,6 +144,8 @@ pub async fn run(
             "name": source.name,
             "kind": source.kind,
             "category": source.category,
+            // 嵌入页按正式播放时的沙箱档位来检查。
+            "embed_mode": source.embed_mode,
         },
         "note": run.note,
         "created_at": rfc3339(run.created_at),

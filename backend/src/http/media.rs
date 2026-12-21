@@ -148,6 +148,14 @@ pub async fn check(
     let visible = playable(&state, id, class, episode).await?;
     let source = visible.item.source_key.as_str();
     count(&state, source, class, Counter::Failures).await;
+    if visible.item.assembled {
+        // 靠浏览器拼清单的作品：作废地址表，下一次播放时重新读清单。刚取的不动。
+        let cooldown = state.settings.recheck_cooldown.as_secs_f64();
+        let dropped = crate::store::play::delete_segments(&state.db, id, episode, cooldown).await?;
+        return Ok(Json(json!({
+            "status": if dropped { "refreshed" } else { "too_soon" },
+        })));
+    }
     match play::recheck(&state, &visible.item, episode).await {
         Ok(Recheck::TooSoon) => Ok(Json(json!({"status": "too_soon"}))),
         Ok(Recheck::Refreshed(resolved)) => Ok(Json(json!({
