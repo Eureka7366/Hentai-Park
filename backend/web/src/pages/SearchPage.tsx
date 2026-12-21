@@ -1,28 +1,33 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { ApiError, catalog, search } from "../api";
+import { CategoryTabs } from "../components/CategoryTabs";
 import { Grid } from "../components/Grid";
 import { GridSkeleton, Notice, Spinner } from "../components/Status";
 import { type Route, itemHref, tabHref } from "../hooks";
 import { Icon } from "../icons";
-import type { Catalog, Tile } from "../types";
+import type { Tile } from "../types";
 
 export function SearchPage({ route, active }: { route: Route; active: boolean }) {
   const query = route.tab === "search" ? route.query : "";
   const [text, setText] = useState(query);
-  const [tags, setTags] = useState<Catalog["tags"]>([]);
+  const category = route.category;
+  const [suggestions, setSuggestions] = useState<Record<string, string[]>>({});
+  const tags = suggestions[category ?? "all"] ?? [];
   const [tiles, setTiles] = useState<Tile[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
-  const shown = useRef("");
+  const shown = useRef<{ query: string; category: string | null } | null>(null);
 
   useEffect(() => {
     const abort = new AbortController();
     catalog(abort.signal).then(
-      (value) => setTags(value.tags),
+      (value) => {
+        setSuggestions(value.suggestions ?? { all: value.tags.map(({ tag }) => tag) });
+      },
       () => undefined,
     );
     return () => abort.abort();
@@ -34,14 +39,15 @@ export function SearchPage({ route, active }: { route: Route; active: boolean })
     controller.current = abort;
     setLoading(true);
     setError(null);
-    search(query, offset, abort.signal)
+    search(query, offset, abort.signal, category)
       .then((page) => {
+        if (abort.signal.aborted) return;
         setTiles((before) => (offset === 0 ? page.items : [...before, ...page.items.filter((tile) => !before.some((old) => old.id === tile.id))]));
         setNext(page.next_offset);
         setLoading(false);
       })
       .catch((reason: unknown) => {
-        if (reason instanceof DOMException && reason.name === "AbortError") return;
+        if (abort.signal.aborted || (reason instanceof DOMException && reason.name === "AbortError")) return;
         setError(reason instanceof ApiError ? reason.message : "搜索失败");
         setLoading(false);
       });
@@ -49,9 +55,10 @@ export function SearchPage({ route, active }: { route: Route; active: boolean })
 
   // 地址里的搜索词变了（提交、点标签、前进后退）：重新搜。打开详情时不动。
   useEffect(() => {
-    if (route.tab !== "search" || shown.current === query) return;
-    shown.current = query;
-    setText(query);
+    if (route.tab !== "search") return;
+    if (shown.current?.query === query && shown.current.category === category) return;
+    if (shown.current?.query !== query) setText(query);
+    shown.current = { query, category };
     setTiles([]);
     setNext(null);
     if (query) load(0);
@@ -60,7 +67,7 @@ export function SearchPage({ route, active }: { route: Route; active: boolean })
       setLoading(false);
       setError(null);
     }
-  }, [route.tab, query]);
+  }, [route.tab, query, category]);
 
   useEffect(() => {
     if (active && !query) input.current?.focus({ preventScroll: true });
@@ -69,7 +76,7 @@ export function SearchPage({ route, active }: { route: Route; active: boolean })
   const submit = (event: Event) => {
     event.preventDefault();
     const value = text.trim().slice(0, 64);
-    location.hash = tabHref("search", value);
+    location.hash = tabHref("search", value, category);
     input.current?.blur();
   };
 
@@ -96,7 +103,7 @@ export function SearchPage({ route, active }: { route: Route; active: boolean })
             aria-label="清空"
             onClick={() => {
               setText("");
-              location.hash = tabHref("search");
+              location.hash = tabHref("search", "", category);
               input.current?.focus();
             }}
           >
@@ -104,6 +111,7 @@ export function SearchPage({ route, active }: { route: Route; active: boolean })
           </button>
         )}
       </form>
+      <CategoryTabs selected={category} select={(key) => { location.hash = tabHref("search", query, key); }} />
       {!query && (
         <section class="page-section">
           <h2>常见标签</h2>
@@ -111,9 +119,9 @@ export function SearchPage({ route, active }: { route: Route; active: boolean })
             <p class="muted">输入关键词开始搜索。</p>
           ) : (
             <div class="chips is-wrap">
-              {tags.slice(0, 40).map((entry) => (
-                <a class="chip is-tag" key={entry.tag} href={tabHref("search", entry.tag)}>
-                  {entry.tag}
+              {tags.slice(0, 40).map((tag) => (
+                <a class="chip is-tag" key={tag} href={tabHref("search", tag, category)}>
+                  {tag}
                 </a>
               ))}
             </div>

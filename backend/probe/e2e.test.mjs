@@ -143,7 +143,7 @@ test("探针在真实浏览器里分辨各种源", { skip, timeout: 240_000 }, a
     assert.equal(video.outcome, "failed");
     assert.equal(video.status, 403);
     assert.equal(video.referer_sent, false);
-    assert.equal(result.rows.find((row) => row.kind === "embed").outcome, "reachable");
+    assert.equal(result.rows.find((row) => row.kind === "embed").outcome, "played");
     const rows = (await ok("POST", `/api/v1/admin/probe-runs/${run.id}/evaluate`)).capabilities;
     assert.equal(capability(rows, "video").way, "embed");
     runs.locked = run;

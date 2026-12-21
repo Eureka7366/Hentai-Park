@@ -205,7 +205,7 @@ pub async fn update_source(
         if let Some(template) = &template {
             if !probe::valid_embed_template(template, &state.url_policy) {
                 return Err(ApiError::bad_request(
-                    "嵌入页模板要是 https 地址，并且含有 {id}",
+                    "填写含 {id} 或 {episode} 的 HTTPS 模板，或用 {page} 检查作品页",
                 ));
             }
         }

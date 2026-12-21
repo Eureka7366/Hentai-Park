@@ -97,7 +97,7 @@
 | 参数 | 说明 |
 | --- | --- |
 | `client` | 浏览器类别，见[约定](#约定) |
-| `category` | 只看一个分类：`gallery`、`illustration`、`doujin`、`anime`、`jav`、`adult`、`shortvideo`、`aiDrama`、`recording`、`asmr`、`novel`。其他值回 400 |
+| `category` | 只看一个分类：`gallery`、`illustration`、`doujin`、`anime`、`jav`、`adult`、`shortvideo`、`aiDrama`、`recording`、`asmr`、`novel`、`feed`。其他值回 400 |
 | `watchable` | `1` 表示只要能在站内看的（直接播或嵌入），不要“去源站看”的 |
 | `limit` | 一页的条数，1 到 60，默认 30 |
 | `cursor` | 上一页回应里的 `next_cursor`。不带就是第一页 |
@@ -140,12 +140,14 @@
 | `cover.url` | 封面在源站的地址，浏览器直接加载。后台不代取封面 |
 | `cover.aspect` | 封面的宽高比（宽 ÷ 高），源站没给时是 `null` |
 | `duration_seconds` | 时长，没有时是 `null` |
+| `page_count` | 图集优先使用源站提供的作品张数，缺失时使用首话张数。未知时为 `null`，与临时图片地址分开保存 |
+| `title_tags` | 从标题识别的补充兴趣词，已去掉与 `tags` 重复的词，用于本机兴趣学习 |
 | `tags` | 归一后的标签，推荐和搜索用的是它，见[推荐](RECOMMEND.md#标签从哪来) |
 | `source_tags`、`authors` | 源站给出的标签和作者，原文 |
 | `orientation` | 画面方向：`portrait`、`landscape`、`square`，不知道时是空串 |
 | `region`、`skin` | 地区（`jp`、`cn`、`kr`、`sea`、`western`、`latin`、`other`）和肤色（`fair`、`tan`、`dark`），判断不出时是空串 |
 | `hot_rank` | 在源站热门榜上的名次（从 1 起），不在榜上是 `null` |
-| `way` | 这类浏览器上怎么看：`direct` 直接播、`embed` 嵌入源站播放器、`external` 只展示封面并去源站看 |
+| `way` | 这类浏览器上怎么看：`direct` 直接播、`embed` 嵌入源站播放器、`external` 提供源站入口。`can_try` 为真时还可手动尝试嵌入 |
 | `confidence` | 这个结论的可信度：`verified` 真机测过，`reachable` 只在自动化浏览器里测过，`none` 表示没有可以在站内看的办法（`external`） |
 | `play` | 只在 `way` 是 `direct` 的视频和音声上出现。`url` 是[播放入口](#播放入口)，`report_url` 用来上报播放失败 |
 | `next_cursor` | 下一页的位置；没有下一页时是 `null` |
@@ -196,8 +198,8 @@
 | 字段 | 说明 |
 | --- | --- |
 | `client` | 浏览器类别，见[约定](#约定) |
-| `mode` | `grid`（默认）或 `swipe`。`swipe` 只给能直接播的视频 |
-| `category` | 只在这个分类里排；`null` 或不带是全部 |
+| `mode` | `grid`（默认）或 `swipe`。`swipe` 返回能直接播放、阅读或已通过嵌入验证的作品 |
+| `category` | 支持具体分类或按形态筛选（`video` 视频、`comic` 图片、`voice` 音频、`novel` 小说、`feed` 吃瓜图文），`null` 或不带是全部 |
 | `limit` | 条数，1 到 60 |
 | `seen` | 这次会话已经展示过的作品编号，最多 600 个，不会再给 |
 | `exclude_categories` | 用户关掉的分类 |
@@ -224,7 +226,7 @@
 
 ### `GET /api/v1/search`
 
-找标题里包含这个词、或带这个标签的作品。参数：`q`（1 到 64 个字符）、`client`、`limit`（1 到 60，默认 30）、`offset`（0 到 600）。带这个标签的排在前面，其次按热门榜名次和站内打开次数。搜索词会先按别名表归一，所以搜源站的原文标签也能找到。
+匹配标题、副标题、作者、原始标签或归一标签。可选的 `category` 与推荐接口相同。参数：`q`（1 到 64 个字符）、`client`、`limit`（1 到 60，默认 30）、`offset`（0 到 600）。按作品形态交错分页，每种形态内优先显示标签命中项，其次按热门榜名次和站内打开次数。搜索词会先按别名表归一，所以搜源站的原文标签也能找到。
 
 ```json
 {"client": "desktop", "items": [], "next_offset": null}
@@ -234,7 +236,7 @@
 
 ### `GET /api/v1/catalog`
 
-这类浏览器上现在有内容的分类，以及最常见的 60 个标签。参数只有 `client`。结果在进程里缓存一小段时间。
+这类浏览器上现在有内容的分类，以及最常见的 60 个标签。`suggestions` 为搜索页提供每个分类最多 40 个提示词，取自每类最近 500 条可见作品的标签及标题别名。`all` 优先显示多种形态都有结果的词，`video`、`comic`、`voice` 和具体分类只展示本类命中的词。参数只有 `client`。结果在进程里缓存一小段时间。
 
 ```json
 {"client": "desktop", "categories": [{"key": "adult", "count": 420}], "tags": [{"tag": "人妻", "count": 57}]}
@@ -252,9 +254,13 @@
 
 ### `GET /api/v1/items/{id}/open`
 
+卡片有已保存的作品页时提供 `source_url`。打开音视频详情后，`alternatives` 列出首选线路之外的跳转入口、格式和清晰度。`frames` 提供可供选择的沙箱页面，只有 `watch.way` 为 `embed` 时才默认嵌入。页面地址存在不代表已起播。
+
 打开一条作品：卡片上的字段，加上简介、分集、源站作品页的链接，以及这类浏览器上怎么看。参数：`client`，`episode`（分集编号，不带是第一集）。
 
-第一次打开时后台向源站取一次详情并存下，之后大家共用。
+吃瓜文章使用 `kind: "article"` 和 `category: "feed"`，经过同一套源准入、推荐和搜索流程。详情沿用 `watch.way: "direct"`，正文的 `watch.blocks` 按源站顺序排列。文字块使用 `text`，图片块使用 `url`，视频块使用 `play_url`、`report_url` 并可带 `preview`。视频使用正文中的稳定分段编号，浏览器跟随跳转直连源站。文章过长时 `watch.truncated` 为真。正文会经过内容规则检查，不存入普通详情缓存。
+
+外部作品第一次打开时后台向源站取一次详情并存下，之后大家共用。
 
 ```json
 {
@@ -280,6 +286,8 @@
 | `{"way": "external", "url"}` | 只能去源站看。`url` 是作品页，取不到时是 `null` |
 
 ### `GET /api/v1/items/{id}/pages`
+
+只需图集张数时传 `count_only=true`，不指定 `chapter`。返回 `{"page_count":8}`，优先读数据库，未知时查询详情或首话清单，不逐页解析令牌。
 
 漫画一话的图片地址。参数：`client`，`chapter`（不带是第一话）。只回地址，图片由浏览器直接向源站取，取的时候不带来路。
 
@@ -331,6 +339,7 @@
 | --- | --- |
 | `client` | 浏览器类别 |
 | `episode` | 分集的编号。不带时是第一集 |
+| `line` | 可选的线路序号，从 0 开始。指定后优先于 `q`，用于切换同清晰度的不同线路，越界返回无可用线路 |
 | `q` | 清晰度上限，例如 `720`：取不高于它的最高一档，没有就取最低一档。不带时用源站的首选线路 |
 
 只有“源已准入、这类浏览器测过可以直连”的视频和音声能得到跳转。
@@ -639,7 +648,7 @@ Prometheus 文本格式的监控指标。
 | 字段 | 说明 |
 | --- | --- |
 | `crawl_enabled` | 是否参与定时抓取。不在收录范围内的源不能打开（409，`not_eligible`） |
-| `embed_template` | 源站官方嵌入播放页的地址模板：HTTPS 地址，含 `{id}`，后者会被换成作品在源站的编号。`null` 或空字符串表示清除 |
+| `embed_template` | 源站官方嵌入播放页的地址模板：HTTPS 地址。`{id}` 代表作品编号，`{episode}` 代表已知分集编号，至少包含其中一个。单独填写 `{page}` 可测试经过地址校验的源站作品页。`null` 或空字符串表示清除 |
 
 ### `POST /api/v1/admin/sources/{key}/crawl`
 

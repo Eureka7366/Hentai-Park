@@ -213,13 +213,13 @@ impl CatalogHost {
 impl CatalogHost {
     /// 读出插件包里每个插件的清单。读不出来的插件跳过并记日志。
     fn read_descriptors(&self) -> Result<Vec<SourceDescriptor>, HostError> {
-        let call = Invocation::child(SYNC_TIMEOUT, &self.cancel);
         let mut sources = Vec::new();
         for entry in self.catalog.installed().map_err(runtime_error)? {
             if !self.bundled.contains(&entry.key) {
                 continue;
             }
-            match self.catalog.manifest_with_digest(&entry.key, call.clone()) {
+            let call = Invocation::child(SYNC_TIMEOUT, &self.cancel);
+            match self.catalog.manifest_with_digest(&entry.key, call) {
                 Ok((manifest, digest)) => {
                     let sha256 = if entry.sha256.is_empty() {
                         digest
@@ -269,12 +269,32 @@ impl SourceHost for CatalogHost {
         if !self.bundled.contains(source) {
             return Err(HostError::new("CONFIG", "没有这个源"));
         }
-        let call = Invocation::child(timeout, &self.cancel);
-        let (_, reply) = self
-            .catalog
-            .invoke(source, method, args, call)
-            .map_err(runtime_error)?;
-        unwrap_reply(reply)
+        let call = Invocation::child(timeout, &self.cancel).with_native_browser_reads();
+        let invoke = |name: &str, params: &[Value]| {
+            let (_, reply) = self
+                .catalog
+                .invoke(source, name, params, call.clone())
+                .map_err(runtime_error)?;
+            unwrap_reply(reply)
+        };
+        let mut value = invoke(method, args)?;
+        if method == "detail"
+            && value["voiceRoot"]["type"] == "directory"
+            && value["chapters"].is_null()
+        {
+            if let Some(root) = args.first().and_then(Value::as_str) {
+                let tracks = voice_tracks(root, |dir| {
+                    invoke(
+                        "voiceDirectory",
+                        &[json!(root), json!(dir), json!({"page":1})],
+                    )
+                });
+                if !tracks.is_empty() {
+                    value["chapters"] = Value::Array(tracks);
+                }
+            }
+        }
+        Ok(value)
     }
 
     fn fetch_text(
@@ -400,4 +420,63 @@ fn net_error(error: park_net::Error) -> HostError {
         park_runtime::Error::from(error).to_string(),
         format!("网络请求失败：{error}"),
     )
+}
+
+/// 浏览有限数量的目录，和详情请求共用超时，避免把文件夹当成音频线路。
+fn voice_tracks(root: &str, mut list: impl FnMut(&str) -> Result<Value, HostError>) -> Vec<Value> {
+    let mut dirs = std::collections::VecDeque::from([root.to_owned()]);
+    let mut tracks = Vec::new();
+    let mut seen = BTreeSet::new();
+    for _ in 0..6 {
+        let Some(dir) = dirs.pop_front() else { break };
+        let Ok(page) = list(&dir) else { continue };
+        for item in page["items"].as_array().into_iter().flatten().take(100) {
+            let Some(id) = item["id"].as_str() else {
+                continue;
+            };
+            if !id.starts_with(&format!("{dir}/"))
+                || id.chars().count() > crate::open::MAX_EPISODE_CHARS
+                || !seen.insert(id.to_owned())
+            {
+                continue;
+            }
+            match item["type"].as_str() {
+                Some("directory") => dirs.push_back(id.to_owned()),
+                Some("audio" | "video") => tracks.push(json!({"id":id,"title":item["name"]})),
+                _ => {}
+            }
+        }
+        if !tracks.is_empty() {
+            break;
+        }
+    }
+    tracks
+}
+
+#[test]
+fn archive_keeps_long_encoded_track_ids() {
+    let root = "%E4%B8%AD".repeat(30);
+    let track = format!("{root}/t/001");
+    let tracks = voice_tracks(&root, |_| {
+        Ok(json!({"items":[{"type":"audio","id":track}]}))
+    });
+    assert_eq!(tracks[0]["id"], track);
+}
+
+#[test]
+fn archive_selects_nested_playable_media_only() {
+    let tracks = voice_tracks("/work", |dir| {
+        Ok(if dir == "/work" {
+            json!({"items":[{"id":"/work/disc","type":"directory"},{"id":"/other/file","type":"audio"}]})
+        } else {
+            json!({"items":[{"id":"/work/disc/1.mp3","type":"audio","name":"Track"},{"id":"/work/disc/video.mp4","type":"video","name":"Video"},{"id":"/work/disc/img.jpg","type":"image"}]})
+        })
+    });
+    assert_eq!(
+        tracks,
+        vec![
+            json!({"id":"/work/disc/1.mp3","title":"Track"}),
+            json!({"id":"/work/disc/video.mp4","title":"Video"})
+        ]
+    );
 }

@@ -4,6 +4,7 @@ import type { Kind } from "./types";
 
 /** 大分类的名称，和仓库里的叫法一致。 */
 export const CATEGORY_LABELS: Record<string, string> = {
+  feed: "吃瓜",
   gallery: "图库",
   illustration: "插画",
   doujin: "同人",
@@ -22,9 +23,10 @@ export function categoryLabel(key: string): string {
 }
 
 export const KIND_LABELS: Record<Kind, string> = {
+  article: "吃瓜",
   video: "视频",
-  voice: "音声",
-  comic: "图集",
+  voice: "音频",
+  comic: "图片",
   novel: "小说",
 };
 

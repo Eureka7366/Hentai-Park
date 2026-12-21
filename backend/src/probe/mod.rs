@@ -135,7 +135,15 @@ pub async fn create_run(
     if Part::for_media_kind(&source.kind) == Some(Part::Text) {
         // 小说的正文由后台取来再发，和浏览器无关：这里确认插件真的给得出正文就行。
         // 封面（如果有）照常交给浏览器测。
-        if let Err(problem) = text_check(state, &descriptor, &first).await {
+        let result = if first.media_kind == "article" {
+            crate::article::fetch(state, &first)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        } else {
+            text_check(state, &descriptor, &first).await
+        };
+        if let Err(problem) = result {
             notes.push(problem);
             return Err(ProbeError::NoSamples(notes));
         }
@@ -307,6 +315,52 @@ pub async fn preview(state: &AppState, run: &RunRow) -> Result<Vec<NewCapability
             })
         })
         .collect();
+    // 源的目录分类不一定与实际作品一致，混合源按作品类型独立归类。
+    if matches!(
+        Part::for_media_kind(&source.kind),
+        Some(Part::Video | Part::Audio)
+    ) {
+        let mut rows = classify::classify(None, page_samples, &observations);
+        let kinds: Vec<(i64,String)> = sqlx::query_as(
+            "select distinct i.id,i.media_kind from items i join probe_samples s on s.item_id=i.id where s.run_id=$1")
+            .bind(run.id).fetch_all(&state.db).await?;
+        for part in [Part::Video, Part::Audio] {
+            let belongs = |sample: &store::probe::SampleRow| {
+                kinds.iter().any(|(id, kind)| {
+                    sample.item_id == Some(*id) && Part::for_media_kind(kind) == Some(part)
+                })
+            };
+            if !samples.iter().any(belongs) {
+                continue;
+            }
+            let count = samples
+                .iter()
+                .filter(|s| belongs(s) && s.kind() == Some(SampleKind::Page))
+                .count();
+            let subset: Vec<_> = results
+                .iter()
+                .filter_map(|result| {
+                    let s = samples
+                        .iter()
+                        .find(|s| s.id == result.sample_id && belongs(s))?;
+                    Some(classify::Observation {
+                        kind: s.kind()?,
+                        format: s.format(),
+                        client_class: result.client_class()?,
+                        emulated: result.emulated,
+                        outcome: result.outcome(),
+                        evidence: &result.evidence.0,
+                    })
+                })
+                .collect();
+            rows.extend(
+                classify::classify(Some(part), count, &subset)
+                    .into_iter()
+                    .filter(|row| row.part == part),
+            );
+        }
+        return Ok(rows);
+    }
     if Part::for_media_kind(&source.kind) != Some(Part::Text) {
         return Ok(classify::classify(
             Part::for_media_kind(&source.kind),
@@ -455,6 +509,16 @@ fn item_samples(
         }
     }
 
+    if !samples.iter().any(|s| s.kind == SampleKind::Page) {
+        if let Some(url) = policy.check(&item.landing_url) {
+            samples.push(sample(
+                SampleKind::Page,
+                None,
+                url.into(),
+                json!({"origin":"catalog"}),
+            ));
+        }
+    }
     match item.media_kind.as_str() {
         "video" | "voice" => {
             let kind = if item.media_kind == "voice" {
@@ -510,7 +574,7 @@ fn item_samples(
                 }
                 samples.push(sample(kind, Some(line.format), line.url.clone(), detail));
             }
-            if lines.is_empty() && source.can_web_video {
+            if source.can_web_video {
                 let episode = episode.clone().unwrap_or_else(|| "_".to_owned());
                 match host.invoke(
                     &source.key,
@@ -524,19 +588,27 @@ fn item_samples(
                                 SampleKind::Embed,
                                 None,
                                 url.into(),
-                                json!({"origin": "webVideo"}),
+                                json!({"origin": "webVideo","duration": item.duration_seconds}),
                             ));
                         }
                     }
                     Err(error) => notes.push(format!("{id}: webVideo {}", error.code)),
                 }
             }
-            if let Some(url) = embed_template.and_then(|template| embed_url(template, id, policy)) {
+            if let Some(url) = embed_template.and_then(|template| {
+                if template == "{page}" {
+                    return samples
+                        .iter()
+                        .find(|s| s.kind == SampleKind::Page)
+                        .and_then(|s| policy.check(&s.url));
+                }
+                episode_embed_url(template, id, episode.as_deref().unwrap_or_default(), policy)
+            }) {
                 samples.push(sample(
                     SampleKind::Embed,
                     None,
                     url.into(),
-                    json!({"origin": "template"}),
+                    json!({"origin": "template","duration": item.duration_seconds}),
                 ));
             }
         }
@@ -591,10 +663,27 @@ fn item_samples(
 
 /// 把作品编号填进嵌入页模板。
 pub fn embed_url(template: &str, id: &str, policy: &MediaUrlPolicy) -> Option<Url> {
-    if !template.contains("{id}") {
+    episode_embed_url(template, id, "", policy)
+}
+
+pub fn episode_embed_url(
+    template: &str,
+    id: &str,
+    episode: &str,
+    policy: &MediaUrlPolicy,
+) -> Option<Url> {
+    if template.contains("{episode}") {
+        if episode.is_empty() || episode == "_" || episode == "." || episode == ".." {
+            return None;
+        }
+    } else if !template.contains("{id}") {
         return None;
     }
-    policy.check(&template.replace("{id}", &percent_encode(id)))
+    policy.check(
+        &template
+            .replace("{id}", &percent_encode(id))
+            .replace("{episode}", &percent_encode(episode)),
+    )
 }
 
 /// 除字母、数字和 `-._~` 外一律写成 %XX，填在路径或查询串里都安全。
@@ -612,7 +701,7 @@ fn percent_encode(text: &str) -> String {
 
 /// 检查嵌入页模板是否可用：必须含 `{id}`，填入后要过地址规则。
 pub fn valid_embed_template(template: &str, policy: &MediaUrlPolicy) -> bool {
-    embed_url(template, "sample-1", policy).is_some()
+    template == "{page}" || episode_embed_url(template, "sample-1", "episode-1", policy).is_some()
 }
 
 /// 读一次播放清单，取出其中第一个分片、密钥和初始化段的地址。只读清单文本，不读分片。
@@ -672,6 +761,22 @@ fn peek(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn episode_template_needs_an_actual_episode() {
+        let policy = MediaUrlPolicy::strict();
+        let template = "https://player.example.com/{id}/{episode}";
+        assert!(valid_embed_template(template, &policy));
+        assert!(valid_embed_template("{page}", &policy));
+        assert!(!valid_embed_template("https://example.net/{page}", &policy));
+        assert!(embed_url(template, "one", &policy).is_none());
+        assert_eq!(
+            episode_embed_url(template, "one", "a/b", &policy)
+                .unwrap()
+                .as_str(),
+            "https://player.example.com/one/a%2Fb"
+        );
+    }
 
     #[test]
     fn embed_templates_need_a_placeholder_and_a_safe_url() {

@@ -38,7 +38,8 @@ pub async fn put_detail(
     expires_at: OffsetDateTime,
 ) -> Result<DetailRow, sqlx::Error> {
     sqlx::query_as(
-        "insert into item_details (item_id, page_url, chapters, description, resolved_at, expires_at)
+        "with remember as (update items set landing_url=$2 where id=$1 and $2<>'' and landing_url<>$2)
+         insert into item_details (item_id, page_url, chapters, description, resolved_at, expires_at)
          values ($1, $2, $3, $4, now(), $5)
          on conflict (item_id) do update set
              page_url = excluded.page_url, chapters = excluded.chapters,
@@ -72,6 +73,35 @@ pub struct PagesRow {
     pub pages: Json<Vec<PageImage>>,
     pub resolved_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
+}
+
+/// 详情可能给出作品总数，首话清单只能补充首话张数。
+pub async fn save_counts(
+    pool: &PgPool,
+    id: i64,
+    total: Option<i32>,
+    first: Option<i32>,
+) -> Result<(), sqlx::Error> {
+    if total.is_some() || first.is_some() {
+        sqlx::query(
+            "update items set page_count = coalesce($2, page_count),
+                     first_page_count = coalesce($3, first_page_count)
+                     where id = $1 and media_kind = 'comic'",
+        )
+        .bind(id)
+        .bind(total)
+        .bind(first)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn known_count(pool: &PgPool, id: i64) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar("select coalesce(page_count, first_page_count) from items where id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
 }
 
 pub async fn pages(

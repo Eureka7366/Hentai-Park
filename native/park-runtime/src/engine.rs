@@ -39,12 +39,14 @@ pub struct Invocation {
     pub(crate) cancelled: CancellationToken,
     pub(crate) read_scope: Option<std::sync::Arc<park_net::ReadScope>>,
     deadline: Instant,
+    pub(crate) native_browser_reads: bool,
 }
 impl Invocation {
     pub fn child(timeout: Duration, parent: &CancellationToken) -> Self {
         Self {
             cancelled: parent.child_token(),
             read_scope: None,
+            native_browser_reads: false,
             deadline: Instant::now() + timeout,
         }
     }
@@ -52,11 +54,17 @@ impl Invocation {
         Self {
             cancelled: CancellationToken::new(),
             read_scope: None,
+            native_browser_reads: false,
             deadline: Instant::now() + timeout,
         }
     }
     pub fn cancel(&self) {
         self.cancelled.cancel()
+    }
+    /// 无浏览器的后台可选择用受限的原生网络栈读取公开页面。
+    pub fn with_native_browser_reads(mut self) -> Self {
+        self.native_browser_reads = true;
+        self
     }
     pub fn with_read_scope(mut self, scope: std::sync::Arc<park_net::ReadScope>) -> Self {
         self.read_scope = Some(scope);

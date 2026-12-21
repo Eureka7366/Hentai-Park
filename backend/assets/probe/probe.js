@@ -493,7 +493,7 @@
     return frame;
   }
 
-  // 自动化环境里没有人能确认嵌入页：只记下页面有没有加载事件，结论靠运行器在网络层看到的响应头。
+  // 独立运行器能观察子框架的时间进度。普通网页无法读取跨域播放器。
   function testEmbedAutomatically(sample, slot) {
     return new Promise((resolve) => {
       const frame = embedFrame(sample);
@@ -503,7 +503,11 @@
         frame.remove();
         resolve({ frame: { event } });
       };
-      frame.addEventListener("load", () => finish("load"));
+      frame.dataset.sample = String(sample.id);
+      frame.addEventListener("load", async () => {
+        const playing = await window.__parkObserveFrame?.(sample.id, sample.detail?.duration).catch(() => false);
+        finish(playing ? "playing" : "load");
+      }, { once: true });
       slot.replaceChildren(frame);
     });
   }

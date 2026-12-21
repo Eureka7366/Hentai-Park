@@ -446,7 +446,7 @@
     {
       "key": "rouvideo",
       "name": "肉视频",
-      "version": "0.0.3",
+      "version": "0.0.5",
       "type": "video",
       "category": "adult",
       "file": "rouvideo.js",
@@ -566,7 +566,7 @@
     {
       "key": "rouvideo-drama",
       "name": "肉视频短剧",
-      "version": "0.0.3",
+      "version": "0.0.4",
       "type": "video",
       "category": "aiDrama",
       "file": "rouvideo-drama.js",

@@ -180,6 +180,8 @@ impl SourceDescriptor {
             "category_excluded"
         } else if !category_in_scope(&self.category) {
             "category_later"
+        } else if self.category == "feed" && (self.kind != "article" || !self.can_detail) {
+            "article_required"
         } else if self.metadata_only {
             "metadata_only"
         } else if self.account_required {
@@ -351,7 +353,10 @@ mod tests {
     fn eligibility_follows_scope_rules() {
         let mut source = SourceDescriptor::from_manifest(&manifest(), "").unwrap();
         source.category = "feed".into();
-        assert_eq!(source.eligibility(), "category_excluded");
+        assert_eq!(source.eligibility(), "article_required");
+        source.kind = "article".into();
+        source.can_detail = true;
+        assert_eq!(source.eligibility(), "ok");
         source.category = "live".into();
         assert_eq!(source.eligibility(), "category_excluded");
         source.category = "tavern".into();

@@ -84,7 +84,7 @@ fn fixture() -> Value {
                 "items": [
                     {"id": "c1", "title": "演示本子一", "cover": "https://img.example.org/c/c1.jpg",
                      "coverAspect": 0.7, "tags": ["female:big breasts", "artist:someone", "language:chinese"]},
-                    {"id": "c2", "title": "打乱过的本子", "cover": "https://img.example.org/c/c2.jpg", "coverAspect": 0.7},
+                    {"id": "c2", "title": "打乱过的本子", "pages": 47, "cover": "https://img.example.org/c/c2.jpg", "coverAspect": 0.7},
                 ],
                 "details": {
                     "c1": {"id": "c1", "title": "演示本子一", "url": "https://www.example.org/g/c1",
@@ -289,14 +289,22 @@ async fn filters_follow_the_request() {
         .unwrap()
         .iter()
         .all(|item| item["category"] == "doujin"));
-    // 沉浸模式：只要能直接播的视频。
+    // 沉浸模式：直接播放的视频和图集。
     let page = recommend(&app, json!({"limit": 60, "mode": "swipe"})).await;
+    assert_eq!(titles(&page).len(), 19);
+    let images = recommend(&app, json!({"mode":"swipe","category":"comic"})).await;
+    assert_eq!(titles(&images).len(), 2);
+    let page = recommend(&app, json!({"limit":60,"mode":"swipe","category":"video"})).await;
     assert_eq!(titles(&page).len(), 17);
     assert!(page["items"]
         .as_array()
         .unwrap()
         .iter()
         .all(|item| item["kind"] == "video"));
+    for kind in ["voice", "novel"] {
+        let page = recommend(&app, json!({"mode": "swipe", "category": kind})).await;
+        assert!(titles(&page).is_empty());
+    }
     // 设置里关掉的分类不出现。
     let page = recommend(
         &app,
@@ -349,6 +357,61 @@ async fn filters_follow_the_request() {
         )
         .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn title_only_aliases_reach_candidates_and_feedback_once() {
+    use park_backend::{
+        model::ClientClass,
+        store::items::{candidates, CandidateQuery},
+    };
+    let Some(app) = start().await else { return };
+    let id = id_of(&app, "rec-tube", "t1").await;
+    let title = "演示 Cosplay / ROLEPLAY";
+    sqlx::query("update items set title=$1, tags='{}', source_tags='[]' where id=$2")
+        .bind(title)
+        .bind(id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    // 关闭随机和热门候选，确保单靠标题也能入选。
+    let rows = candidates(
+        &app.state.db,
+        &CandidateQuery {
+            client_class: ClientClass::parse("desktop").unwrap(),
+            categories: &["adult".into()],
+            seen: &[],
+            liked_tags: &["角色扮演".into()],
+            title_patterns: &["%cosplay%".into()],
+            watchable_only: false,
+            swipe_only: true,
+            kind: None,
+            hot: 0,
+            random: 0,
+            tagged: 8,
+            shuffle_from: 0.5,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].item.id, id);
+    for mode in ["grid", "swipe"] {
+        let page = recommend(
+            &app,
+            json!({"mode":mode,"limit":60,"profile":{"tags":{"角色扮演":-1.5}}}),
+        )
+        .await;
+        let tile = find(&page, title);
+        assert_eq!(tile["tags"], json!([]));
+        assert_eq!(tile["title_tags"], json!(["角色扮演"]));
+        let page = recommend(
+            &app,
+            json!({"mode":mode,"limit":60,"profile":{"tags":{"role play":-3.0}}}),
+        )
+        .await;
+        assert!(!titles(&page).contains(&title));
+    }
 }
 
 #[tokio::test]
@@ -519,6 +582,12 @@ async fn catalog_lists_what_this_browser_can_see() {
         ])
     );
     assert_eq!(catalog["tags"][0], json!({"tag": "巨乳", "count": 13}));
+    for key in ["all", "video", "comic", "doujin"] {
+        assert!(catalog["suggestions"][key]
+            .as_array()
+            .unwrap()
+            .contains(&json!("巨乳")));
+    }
     let phone = app.get_as("/api/v1/catalog", IPHONE_UA).await.json();
     assert_eq!(phone["categories"], json!([]));
     assert_eq!(phone["tags"], json!([]));
@@ -621,6 +690,32 @@ async fn opening_a_work_tells_the_player_how_to_show_it() {
             .status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn counts_survive_address_expiry_and_skip_page_resolution() {
+    let Some(app) = start().await else { return };
+    let id = id_of(&app, "rec-comic", "c1").await;
+    let feed = recommend(&app, json!({"category":"comic"})).await;
+    assert_eq!(find(&feed, "打乱过的本子")["page_count"], 47);
+    assert!(find(&feed, "演示本子一")["page_count"].is_null());
+    let before = app.host.calls("chapter");
+    let url = format!("/api/v1/items/{id}/pages?count_only=true");
+    for _ in 0..2 {
+        assert_eq!(
+            app.get_as(&url, DESKTOP_UA).await.json(),
+            json!({"page_count":3})
+        );
+    }
+    assert_eq!(app.host.calls("chapter"), before + 1);
+    sqlx::query("delete from item_details where item_id = $1")
+        .bind(id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let next = recommend(&app, json!({"category":"comic"})).await;
+    assert_eq!(find(&next, "演示本子一")["page_count"], 3);
+    assert_eq!(app.host.calls("chapter"), before + 1);
 }
 
 #[tokio::test]

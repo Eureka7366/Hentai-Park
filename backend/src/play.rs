@@ -208,7 +208,13 @@ pub fn parse_lines_with_headers(
             .as_deref()
         {
             Some("hls") => Format::Hls,
-            None | Some("") | Some("mp4") | Some("webm") | Some("mp3") | Some("m4a") => {
+            None
+            | Some("")
+            | Some("mp4")
+            | Some("webm")
+            | Some("mp3")
+            | Some("m4a")
+            | Some("flac" | "wav" | "aac" | "ogg" | "opus") => {
                 if url.path().to_ascii_lowercase().ends_with(".m3u8") {
                     Format::Hls
                 } else {

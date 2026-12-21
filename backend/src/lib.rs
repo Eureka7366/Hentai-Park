@@ -6,6 +6,7 @@ pub mod config;
 pub mod content_policy;
 pub mod crawl;
 pub mod db;
+mod article;
 pub mod egress;
 pub mod hls;
 pub mod host;

@@ -135,6 +135,9 @@ fn embed_outcome(evidence: &Value) -> Outcome {
         _ => {}
     }
     let network = &evidence["network"];
+    if evidence["frame"]["event"] == "playing" {
+        return Outcome::Played;
+    }
     if network["frame_blocked"] == true {
         Outcome::Failed
     } else if network["frame_blocked"] == false && network_ok(evidence) {
@@ -150,12 +153,8 @@ fn embed_outcome(evidence: &Value) -> Outcome {
 /// 这台设备不带来路也能直接取到。
 pub fn playlist_only(evidence: &Value) -> bool {
     let hls = &evidence["hls"];
-    let reachable = |name: &str| {
-        fetched(&hls[name])
-            || evidence["network"][name]["status"]
-                .as_u64()
-                .is_some_and(|status| (200..300).contains(&status))
-    };
+    // 即便网络层收到 206，脚本也可能因 CORS 无权读分片。
+    let reachable = |name: &str| fetched(&hls[name]);
     let optional = |name: &str| hls[name].is_null() || reachable(name);
     reachable("peek_segment") && optional("peek_key") && optional("peek_init")
 }
@@ -298,10 +297,20 @@ pub fn classify(
         };
         let direct_observations = of_kind(sample_kind(part));
         let direct = tally(&direct_observations);
-        let embed = tally(&of_kind(SampleKind::Embed));
-        let (way, confidence, counted) = if direct.passes() {
+        let mut embed = tally(&of_kind(SampleKind::Embed));
+        // 200、load 和空白页均不能证明播放器起播。
+        embed.failed += embed.reachable;
+        embed.reachable = 0;
+        // 聚合源可能只有个别作品给出线路。缺少线路的页面也应计入覆盖率。
+        // 单项回报无法推断其余页面失败，只在完成整批封面检测后检查页面覆盖率。
+        let covers_pages = |t: &Tally| {
+            t.passes()
+                && (cover.tested() < page_samples as i32
+                    || f64::from(t.passed()) >= page_samples as f64 * PASS_RATIO)
+        };
+        let (way, confidence, counted) = if covers_pages(&direct) {
             (Way::Direct, direct.confidence(), &direct)
-        } else if matches!(part, Part::Video | Part::Audio) && embed.passes() {
+        } else if matches!(part, Part::Video | Part::Audio) && covers_pages(&embed) {
             (Way::Embed, embed.confidence(), &embed)
         } else if page_samples > 0 && cover_direct {
             (Way::External, Confidence::None, &direct)
@@ -490,8 +499,9 @@ mod tests {
     }
 
     #[test]
-    fn embeds_are_confirmed_by_a_person_or_by_headers() {
+    fn embed_playback_is_distinct_from_page_reachability() {
         let embed = |evidence| derive_outcome(SampleKind::Embed, None, &evidence);
+        assert_eq!(embed(json!({"frame":{"event":"playing"}})), Outcome::Played);
         assert_eq!(embed(json!({"manual": "yes"})), Outcome::Played);
         assert_eq!(
             embed(json!({"manual": "no", "network": {"status": 200, "frame_blocked": false}})),
@@ -530,7 +540,7 @@ mod tests {
             &json!({"hls": {"peek_segment": {"ok": false}}})
         ));
         assert!(!playlist_only(&json!({"hls": {}})));
-        assert!(playlist_only(&json!({
+        assert!(!playlist_only(&json!({
             "hls": {"peek_segment": {"ok": false}},
             "network": {"peek_segment": {"status": 206}}
         })));
@@ -561,6 +571,36 @@ mod tests {
     ) -> Option<&NewCapability> {
         rows.iter()
             .find(|row| row.part == part && row.client_class == client_class)
+    }
+
+    #[test]
+    fn sparse_video_links_keep_the_external_entry() {
+        let e = json!({});
+        let observations = [
+            observe(
+                SampleKind::Video,
+                Some(Format::File),
+                ClientClass::Desktop,
+                true,
+                Outcome::Played,
+                &e,
+            ),
+            observe(
+                SampleKind::Cover,
+                None,
+                ClientClass::Desktop,
+                true,
+                Outcome::Played,
+                &e,
+            ),
+        ];
+        let mut batch = observations.to_vec();
+        batch.extend(vec![observations[1].clone(); 4]);
+        let rows = classify(Some(Part::Video), 5, &batch);
+        assert_eq!(
+            row(&rows, Part::Video, ClientClass::Desktop).unwrap().way,
+            Way::External
+        );
     }
 
     #[test]

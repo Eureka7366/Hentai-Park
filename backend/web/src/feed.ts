@@ -59,6 +59,7 @@ export function useFeed(mode: "grid" | "swipe", category: string | null, active:
       controller.signal,
     )
       .then((page) => {
+        if (controller.signal.aborted) return;
         const known = new Set(state.current.tiles.map((tile) => tile.id));
         const fresh = page.items.filter((tile) => !known.has(tile.id));
         if (fresh.length === 0 && !current.relaxed && seen.length > loaded.length) {

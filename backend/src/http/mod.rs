@@ -468,6 +468,7 @@ pub struct Visible {
     /// 这类浏览器能直接向源站取封面。
     pub cover_direct: bool,
     pub embed_template: Option<String>,
+    pub verified_embed: Option<String>,
 }
 
 /// 取一个对当前浏览器可见的作品：源已准入、正片有看法，并且有封面可以显示
@@ -478,7 +479,7 @@ pub async fn visible_item(
     id: i64,
     class: ClientClass,
 ) -> Result<Visible, ApiError> {
-    let item = store::items::get(&state.db, id)
+    let mut item = store::items::get(&state.db, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
     let source = store::sources::get(&state.db, &item.source_key)
@@ -499,12 +500,42 @@ pub async fn visible_item(
     if !item.flag.is_empty() {
         return Err(ApiError::not_found());
     }
-    let has_cover = item.media_kind == "novel"
+    let playback: Option<(String, Option<String>)> =
+        if matches!(item.media_kind.as_str(), "video" | "voice") && body.is_some() {
+            sqlx::query_as(
+                "select way,embed_url from recent_playback where item_id=$1 and client_class=$2",
+            )
+            .bind(id)
+            .bind(class.as_str())
+            .fetch_optional(&state.db)
+            .await?
+        } else {
+            None
+        };
+    let body = body.map(|(way, confidence)| {
+        (
+            playback
+                .as_ref()
+                .and_then(|p| Way::parse(&p.0))
+                .unwrap_or(way),
+            if playback.is_some() {
+                "reachable".to_owned()
+            } else {
+                confidence
+            },
+        )
+    });
+    item.frame_blocked = playback.is_none()
+        && find(part)
+            .is_some_and(|row| row.way != "embed" && row.evidence.0["frame_blocked"] == true);
+    let has_cover = matches!(item.media_kind.as_str(), "novel" | "article")
         || (!item.cover_url.is_empty() && (cover_direct || item.thumb_state == "ready"));
     match body {
         // 能直接播的视频可以没有封面：浏览器自己取开头几秒当封面。
         Some((way, confidence))
-            if has_cover || (item.media_kind == "video" && way == Way::Direct) =>
+            if has_cover
+                || (matches!(item.media_kind.as_str(), "video" | "voice")
+                    && way == Way::Direct) =>
         {
             Ok(Visible {
                 item,
@@ -512,6 +543,10 @@ pub async fn visible_item(
                 confidence,
                 cover_direct,
                 embed_template: source.embed_template,
+                verified_embed: playback
+                    .and_then(|p| p.1)
+                    .and_then(|url| state.url_policy.check(&url))
+                    .map(String::from),
             })
         }
         _ => Err(ApiError::not_found()),

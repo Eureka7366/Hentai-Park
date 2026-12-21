@@ -2,7 +2,10 @@
 //!
 //! 画像由浏览器带上来，后台不存：这几个接口都是无状态的计算，谁也认不出谁。
 
-use std::{collections::HashSet, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use axum::{extract::State, Json};
 use http::HeaderMap;
@@ -71,14 +74,29 @@ pub async fn recommend(
         Some(_) => return Err(ApiError::bad_request("mode 只能是 grid 或 swipe")),
     };
     let category = body.category.as_deref().filter(|text| !text.is_empty());
-    if category.is_some_and(|category| !category_in_scope(category)) {
+    if category.is_some_and(|category| {
+        !category_in_scope(category) && !matches!(category, "video" | "comic" | "voice")
+    }) {
         return Err(ApiError::bad_request("没有这个分类"));
     }
     if body.seen.len() > MAX_SEEN {
         return Err(ApiError::bad_request("seen 太长"));
     }
     let limit = body.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
-    let profile = body.profile.sanitized();
+    let mut profile = body.profile.sanitized();
+    // 旧画像里同义词可能分开记录，先合并到同一个兴趣权重。
+    for (term, weight) in std::mem::take(&mut profile.tags) {
+        if term.trim().is_empty() || term.chars().count() > MAX_QUERY_CHARS || term.contains('\0') {
+            continue;
+        }
+        let key = state.tags.canonical_query(&term).unwrap_or(term);
+        *profile.tags.entry(key).or_default() += weight;
+    }
+    for weight in profile.tags.values_mut() {
+        *weight = weight.clamp(-10.0, 10.0);
+    }
+    let kind = category.filter(|key| matches!(*key, "video" | "comic" | "voice" | "novel"));
+    let category = category.filter(|_| kind.is_none());
     let categories: Vec<String> = match category {
         Some(category) => vec![category.to_owned()],
         None => FIRST_BATCH_CATEGORIES
@@ -92,6 +110,24 @@ pub async fn recommend(
         None => StdRng::from_rng(&mut rand::rng()),
     };
     let liked_tags = profile.liked_tags(LIKED_TAGS);
+    // 召回只用最喜欢的词；排序还要匹配负反馈。每个兴趣只计一次。
+    let terms: Vec<_> = profile
+        .tags
+        .keys()
+        .map(|tag| {
+            let mut words = vec![tag.to_lowercase()];
+            words.extend(state.tags.query_aliases(tag).map(str::to_owned));
+            words.sort();
+            words.dedup();
+            (tag, words)
+        })
+        .collect();
+    let title_patterns: Vec<_> = terms
+        .iter()
+        .filter(|(tag, _)| liked_tags.contains(tag))
+        .flat_map(|(_, words)| words.iter())
+        .map(|word| format!("%{}%", escape_like(word)))
+        .collect();
     // 选定分类时候选都来自它，取多一些；否则每个分类各取一点。
     let per_category = if category.is_some() { limit * 3 } else { limit } as i64;
     let rows = store::items::candidates(
@@ -101,8 +137,10 @@ pub async fn recommend(
             categories: &categories,
             seen: &body.seen,
             liked_tags: &liked_tags,
+            title_patterns: &title_patterns,
             watchable_only: body.watchable,
-            direct_video_only: swipe,
+            swipe_only: swipe,
+            kind,
             hot: (per_category / 2).max(8),
             random: per_category,
             tagged: (per_category / 2).max(8),
@@ -116,7 +154,19 @@ pub async fn recommend(
         .filter(|row| ids.insert(row.item.id))
         .collect();
     let now = OffsetDateTime::now_utc();
-    let candidates: Vec<Candidate> = rows.iter().map(|row| candidate(row, now)).collect();
+    let candidates: Vec<Candidate> = rows
+        .iter()
+        .map(|row| {
+            let mut entry = candidate(row, now);
+            let title = row.item.title.to_lowercase();
+            for &(tag, ref words) in &terms {
+                if !entry.tags.contains(tag) && words.iter().any(|word| title.contains(word)) {
+                    entry.tags.push(tag.clone());
+                }
+            }
+            entry
+        })
+        .collect();
     let page = recommend::recommend(&profile, &candidates, limit, category.is_some(), &mut rng);
     let items: Vec<Value> = page
         .picks
@@ -180,7 +230,9 @@ pub async fn search(
         return Err(ApiError::bad_request("搜索词太长"));
     }
     let category = params.category.as_deref().filter(|text| !text.is_empty());
-    if category.is_some_and(|category| !category_in_scope(category)) {
+    if category.is_some_and(|category| {
+        !category_in_scope(category) && !matches!(category, "video" | "comic" | "voice")
+    }) {
         return Err(ApiError::bad_request("没有这个分类"));
     }
     let offset = params.offset.unwrap_or(0);
@@ -195,11 +247,18 @@ pub async fn search(
     let mut wanted_tags = vec![tags::clean(text), text.to_owned()];
     wanted_tags.extend(state.tags.canonical_query(text));
     wanted_tags.dedup();
+    let mut patterns = vec![format!("%{}%", escape_like(text))];
+    patterns.extend(
+        state
+            .tags
+            .query_aliases(text)
+            .map(|alias| format!("%{}%", escape_like(alias))),
+    );
     let rows = store::items::search(
         &state.db,
         &SearchQuery {
             client_class: class,
-            title_pattern: &format!("%{}%", escape_like(text)),
+            patterns: &patterns,
             tags: &wanted_tags,
             category,
             offset,
@@ -287,7 +346,59 @@ async fn build_catalog(state: &AppState, class: ClientClass) -> Result<Value, Ap
         .into_iter()
         .map(|(tag, count)| json!({"tag": tag, "count": count}))
         .collect();
-    Ok(json!({"client": class, "categories": categories, "tags": tags}))
+    let recent = store::items::suggestion_rows(&state.db, class).await?;
+    let suggestions = search_suggestions(&state.tags, &recent);
+    Ok(json!({"client": class, "categories": categories, "tags": tags, "suggestions": suggestions}))
+}
+
+/// 各分类独立统计。综合页优先展示在多种形态下都能搜到的词。
+fn search_suggestions(
+    book: &tags::TagBook,
+    rows: &[store::items::SuggestionRow],
+) -> HashMap<String, Vec<String>> {
+    let mut counts: HashMap<&str, HashMap<String, usize>> = HashMap::new();
+    let mut kinds: HashMap<String, HashSet<&str>> = HashMap::new();
+    for row in rows {
+        let title = row.title.to_lowercase();
+        let terms: HashSet<_> = row
+            .tags
+            .iter()
+            .map(String::as_str)
+            .chain(book.title_suggestions(&title))
+            .collect();
+        for term in terms {
+            kinds
+                .entry(term.to_owned())
+                .or_default()
+                .insert(&row.media_kind);
+            for key in ["all", row.category.as_str()].into_iter().chain(
+                Some(row.media_kind.as_str())
+                    .filter(|kind| matches!(*kind, "video" | "comic" | "voice")),
+            ) {
+                *counts
+                    .entry(key)
+                    .or_default()
+                    .entry(term.to_owned())
+                    .or_default() += 1;
+            }
+        }
+    }
+    let mut result = HashMap::new();
+    for (key, entries) in counts {
+        let mut ranked: Vec<_> = entries.into_iter().collect();
+        ranked.sort_by_key(|(term, count)| {
+            (
+                std::cmp::Reverse(if key == "all" { kinds[term].len() } else { 0 }),
+                std::cmp::Reverse(*count),
+                term.clone(),
+            )
+        });
+        result.insert(
+            key.to_owned(),
+            ranked.into_iter().take(40).map(|(term, _)| term).collect(),
+        );
+    }
+    result
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -353,15 +464,15 @@ pub async fn lookup(
     let items: Vec<Value> = body
         .ids
         .iter()
-        .filter_map(|id| rows.iter().find(|row| row.item.id == *id))
-        .map(|row| {
-            tile(
+        .filter_map(|id| {
+            let row = rows.iter().find(|row| row.item.id == *id)?;
+            Some(tile(
                 &state,
                 &row.item,
                 Way::parse(&row.way).unwrap_or(Way::Hidden),
                 &row.confidence,
                 row.cover_direct,
-            )
+            ))
         })
         .collect();
     Ok(Json(json!({"client": class, "items": items})))

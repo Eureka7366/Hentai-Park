@@ -299,6 +299,42 @@ pub async fn replace_capabilities(
         .execute(&mut *tx)
         .await?;
     }
+    // 站点覆盖不足时仍保留单条已起播的作品。只采信本轮管理员确认的检查，
+    // 同一作品同时支持两种方式时优先直连。
+    sqlx::query(
+        "delete from item_playback p using probe_samples s, probe_results r
+         where s.run_id=$1 and s.id=r.sample_id and p.item_id=s.item_id
+           and p.client_class=r.client_class and r.client_class=any($2)
+           and s.kind in ('video','audio','embed') and r.outcome in ('played','failed')",
+    )
+    .bind(run_id)
+    .bind(&classes)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "insert into item_playback (item_id,client_class,script_sha256,way,embed_url)
+         select distinct on (s.item_id,r.client_class) s.item_id,r.client_class,$2,
+                case when s.kind='embed' then 'embed' else 'direct' end,
+                case when s.kind='embed' then s.url end
+         from probe_samples s join probe_results r on r.sample_id=s.id
+         join items i on i.id=s.item_id
+         join source_capabilities c on c.source_key=i.source_key and c.client_class=r.client_class
+           and c.part=case when i.media_kind='video' then 'video' else 'audio' end
+         where s.run_id=$1 and r.client_class=any($3) and i.source_key=$4
+           and c.way in ('external','embed')
+           and s.kind in ('video','audio','embed') and r.outcome='played'
+           and not (r.client_class='ios' and r.emulated)
+         order by s.item_id,r.client_class,(s.kind='embed'),s.id
+         on conflict (item_id,client_class) do update set
+           script_sha256=excluded.script_sha256, way=excluded.way,
+           embed_url=excluded.embed_url, tested_at=now()",
+    )
+    .bind(run_id)
+    .bind(digest)
+    .bind(&classes)
+    .bind(key)
+    .execute(&mut *tx)
+    .await?;
     let kept = sqlx::query_scalar(
         "select distinct client_class from source_capabilities
          where source_key = $1 and client_class <> all($2)

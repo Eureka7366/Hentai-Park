@@ -14,9 +14,11 @@ pub struct NewItem {
     pub category: String,
     pub title: String,
     pub subtitle: String,
+    pub landing_url: String,
     pub cover_url: String,
     pub cover_aspect: Option<f32>,
     pub duration_seconds: Option<i32>,
+    pub page_count: Option<i32>,
     pub language: String,
     pub source_tags: Vec<String>,
     pub authors: Vec<String>,
@@ -32,15 +34,21 @@ pub struct NewItem {
 #[derive(Clone, Debug, sqlx::FromRow, Serialize)]
 pub struct ItemRow {
     pub id: i64,
+    pub first_page_count: Option<i32>,
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub frame_blocked: bool,
     pub source_key: String,
     pub source_item_id: String,
     pub media_kind: String,
     pub category: String,
     pub title: String,
     pub subtitle: String,
+    pub landing_url: String,
     pub cover_url: String,
     pub cover_aspect: Option<f32>,
     pub duration_seconds: Option<i32>,
+    pub page_count: Option<i32>,
     pub language: String,
     #[serde(serialize_with = "super::inner")]
     pub source_tags: Json<Vec<String>>,
@@ -99,11 +107,11 @@ pub async fn upsert(
             "insert into items
                  (source_key, source_item_id, media_kind, category, title, subtitle, cover_url,
                   cover_aspect, duration_seconds, language, source_tags, authors,
-                  tags, orientation, region, skin, facet_source, hot_rank, hot_seen_at)
+                  tags, orientation, region, skin, facet_source, hot_rank, hot_seen_at, page_count, landing_url)
              values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                      $13, $14, $15, $16,
                      case when $15 <> '' or $16 <> '' then 'rule' else '' end,
-                     $17, case when $17::integer is null then null else now() end)
+                     $17, case when $17::integer is null then null else now() end, $18, $19)
              on conflict (source_key, source_item_id) do update set
                  media_kind = excluded.media_kind,
                  category = excluded.category,
@@ -115,8 +123,12 @@ pub async fn upsert(
                  thumb_bytes = case when items.cover_url = excluded.cover_url
                                     then items.thumb_bytes else 0 end,
                  cover_url = excluded.cover_url,
+                 landing_url = coalesce(nullif(excluded.landing_url, ''), items.landing_url),
                  cover_aspect = excluded.cover_aspect,
                  duration_seconds = excluded.duration_seconds,
+                 page_count = case when excluded.media_kind = 'comic'
+                                   then coalesce(excluded.page_count, items.page_count) end,
+                 first_page_count = case when excluded.media_kind = 'comic' then items.first_page_count end,
                  language = excluded.language,
                  source_tags = excluded.source_tags,
                  authors = excluded.authors,
@@ -155,6 +167,8 @@ pub async fn upsert(
         .bind(&item.region)
         .bind(&item.skin)
         .bind(item.hot_rank)
+        .bind(item.page_count)
+        .bind(&item.landing_url)
         .fetch_one(&mut *tx)
         .await?;
         added += usize::from(inserted);
@@ -232,27 +246,30 @@ const VISIBLE: &str = "
           and body.client_class = $1
           and body.part = case i.media_kind
                 when 'video' then 'video' when 'voice' then 'audio' when 'comic' then 'image'
-                when 'novel' then 'text' end
+                when 'novel' then 'text' when 'article' then 'text' end
           and body.way <> 'hidden'
+         left join recent_playback playback on playback.item_id = i.id and playback.client_class = $1
          left join source_capabilities cover
            on cover.source_key = i.source_key
           and cover.client_class = $1
           and cover.part = 'cover'
          where i.flag = ''
-           and (i.media_kind = 'novel'
-                or (i.media_kind = 'video' and body.way = 'direct')
+           and (i.media_kind in ('novel','article')
+                or (i.media_kind in ('video','voice') and coalesce(playback.way, body.way) = 'direct')
                 or (i.cover_url <> '' and (cover.way = 'direct' or i.thumb_state = 'ready')))";
 
 /// 列表查询取的列：作品、正片的看法、封面能不能直连。
 const ROW: &str =
-    "i.*, body.way, body.confidence, (cover.way is not distinct from 'direct') as cover_direct";
+    "i.*, coalesce(playback.way, body.way) as way,
+     case when playback.way is null then body.confidence else 'reachable' end as confidence,
+     coalesce(body.evidence->>'frame_blocked' = 'true' and body.way <> 'embed' and playback.way is null, false) as frame_blocked, (cover.way is not distinct from 'direct') as cover_direct";
 
 /// 最新列表：按最近见到的时间倒序。只包含当前这类浏览器看得到的作品。
 pub async fn feed(pool: &PgPool, query: &FeedQuery<'_>) -> Result<Vec<FeedRow>, sqlx::Error> {
     sqlx::query_as(&format!(
         "select {ROW} {VISIBLE}
            and ($2::text is null or i.category = $2)
-           and (not $3 or body.way in ('direct', 'embed'))
+           and (not $3 or coalesce(playback.way, body.way) in ('direct', 'embed'))
            and ($4::timestamptz is null or (i.last_seen_at, i.id) < ($4, $5))
          order by i.last_seen_at desc, i.id desc
          limit $6"
@@ -288,10 +305,13 @@ pub struct CandidateQuery<'a> {
     pub seen: &'a [i64],
     /// 用户喜欢的标签：每个分类里另取一批带这些标签的。
     pub liked_tags: &'a [String],
+    /// 标题匹配的兴趣词及别名，已转义 LIKE 通配符。
+    pub title_patterns: &'a [String],
     /// 只要能在站内看的（直接播或嵌入）。
     pub watchable_only: bool,
-    /// 沉浸模式：只要能直接播的视频。
-    pub direct_video_only: bool,
+    /// 沉浸模式只展示能在站内直接播放或阅读的作品。
+    pub swipe_only: bool,
+    pub kind: Option<&'a str>,
     /// 每个分类各取多少：热门榜、随机、按标签。
     pub hot: i64,
     pub random: i64,
@@ -310,8 +330,9 @@ pub async fn candidates(
     let filters = "
            and i.category = c.category
            and i.id <> all($3)
-           and (not $4 or body.way in ('direct', 'embed'))
-           and (not $5 or (i.media_kind = 'video' and body.way = 'direct'))";
+           and (not $4 or coalesce(playback.way, body.way) in ('direct', 'embed'))
+           and ($11::text is null or i.media_kind = $11)
+           and (not $5 or (i.media_kind in ('video','comic','voice','novel','article') and coalesce(playback.way, body.way) in ('direct','embed')))";
     sqlx::query_as(&format!(
         "select {ROW},
                 coalesce(st.opens, 0) as opens, coalesce(st.likes, 0) as likes
@@ -326,7 +347,8 @@ pub async fn candidates(
              (select i.id {VISIBLE} {filters} and i.shuffle < $9
                order by i.shuffle limit $7)
              union
-             (select i.id {VISIBLE} {filters} and i.tags && $10
+             (select i.id {VISIBLE} {filters} and cardinality($10::text[]) > 0
+               and (i.tags && $10 or i.title ilike any($12::text[]))
                order by i.shuffle limit $8)
          ) pick
          join items i on i.id = pick.id
@@ -335,7 +357,8 @@ pub async fn candidates(
           and body.client_class = $1
           and body.part = case i.media_kind
                 when 'video' then 'video' when 'voice' then 'audio' when 'comic' then 'image'
-                when 'novel' then 'text' end
+                when 'novel' then 'text' when 'article' then 'text' end
+         left join recent_playback playback on playback.item_id = i.id and playback.client_class = $1
          left join source_capabilities cover
            on cover.source_key = i.source_key
           and cover.client_class = $1
@@ -346,12 +369,14 @@ pub async fn candidates(
     .bind(query.categories)
     .bind(query.seen)
     .bind(query.watchable_only)
-    .bind(query.direct_video_only)
+    .bind(query.swipe_only)
     .bind(query.hot)
     .bind(query.random)
     .bind(query.tagged)
     .bind(query.shuffle_from)
     .bind(query.liked_tags)
+    .bind(query.kind)
+    .bind(query.title_patterns)
     .fetch_all(pool)
     .await
 }
@@ -365,6 +390,31 @@ pub async fn category_counts(
         "select i.category, count(*) {VISIBLE} group by i.category order by i.category"
     ))
     .bind(client_class.as_str())
+    .fetch_all(pool)
+    .await
+}
+
+#[derive(sqlx::FromRow)]
+pub struct SuggestionRow {
+    pub category: String,
+    pub media_kind: String,
+    pub title: String,
+    pub tags: Vec<String>,
+}
+
+/// 每类只取最近一批可见作品，用来生成搜索提示，不修改作品或推荐画像。
+pub async fn suggestion_rows(
+    pool: &PgPool,
+    class: ClientClass,
+) -> Result<Vec<SuggestionRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "select category, media_kind, title, tags from (
+           select i.category, i.media_kind, i.title, i.tags,
+                  row_number() over (partition by i.category order by i.last_seen_at desc, i.id desc) as n
+           {VISIBLE}
+         ) recent where n <= 500"
+    ))
+    .bind(class.as_str())
     .fetch_all(pool)
     .await
 }
@@ -391,7 +441,7 @@ pub async fn top_tags(
 pub struct SearchQuery<'a> {
     pub client_class: ClientClass,
     /// 标题里要包含的文字（已转义 LIKE 通配符）。
-    pub title_pattern: &'a str,
+    pub patterns: &'a [String],
     /// 可以命中的标签：原词清理后的写法，以及别名表里的统一写法。
     pub tags: &'a [String],
     pub category: Option<&'a str>,
@@ -399,19 +449,22 @@ pub struct SearchQuery<'a> {
     pub limit: i64,
 }
 
-/// 搜索：标题包含，或带这个标签。热门榜上的和站内打开多的排前面。
+/// 搜索：每种形态内按标签、热度排序，再交错分页。
 pub async fn search(pool: &PgPool, query: &SearchQuery<'_>) -> Result<Vec<FeedRow>, sqlx::Error> {
     sqlx::query_as(&format!(
         "select {ROW} {VISIBLE}
-           and (i.title ilike $2 escape '\\' or i.tags && $3)
-           and ($4::text is null or i.category = $4)
-         order by (i.tags && $3) desc, i.hot_rank nulls last,
+           and (i.tags && $3 or i.title ilike any($2::text[]) or i.subtitle ilike any($2)
+                or exists (select 1 from jsonb_array_elements_text(i.source_tags || i.authors) t(tag)
+                           where t.tag ilike any($2)))
+           and ($4::text is null or i.category = $4 or i.media_kind = $4)
+         order by row_number() over (partition by i.media_kind
+                  order by (i.tags && $3) desc, i.hot_rank nulls last,
                   (select st.opens from item_stats st where st.item_id = i.id) desc nulls last,
-                  i.last_seen_at desc, i.id desc
+                  i.last_seen_at desc, i.id desc), (i.tags && $3) desc, i.id desc
          offset $5 limit $6"
     ))
     .bind(query.client_class.as_str())
-    .bind(query.title_pattern)
+    .bind(query.patterns)
     .bind(query.tags)
     .bind(query.category)
     .bind(query.offset)

@@ -58,7 +58,7 @@ text_enum! {
         Video => "video",
         Audio => "audio",
         Image => "image",
-        /// 小说正文。由后台自己发给浏览器，不靠直连，所以和浏览器类别无关。
+        /// 小说和文章正文。由后台发给浏览器，正文中的媒体仍由浏览器直连。
         Text => "text",
     }
 }
@@ -70,7 +70,7 @@ impl Part {
             "video" => Some(Self::Video),
             "voice" => Some(Self::Audio),
             "comic" => Some(Self::Image),
-            "novel" => Some(Self::Text),
+            "novel" | "article" => Some(Self::Text),
             _ => None,
         }
     }
@@ -149,8 +149,8 @@ text_enum! {
     }
 }
 
-/// 仓库的大分类里，第一批纳入推荐的十一个。
-pub const FIRST_BATCH_CATEGORIES: [&str; 11] = [
+/// 仓库的大分类里，纳入推荐的分类。
+pub const FIRST_BATCH_CATEGORIES: [&str; 12] = [
     "gallery",
     "illustration",
     "doujin",
@@ -162,10 +162,11 @@ pub const FIRST_BATCH_CATEGORIES: [&str; 11] = [
     "recording",
     "asmr",
     "novel",
+    "feed",
 ];
 
-/// 整类不收录的分类：吃瓜图文（含未经同意的真人内容的风险）和直播。
-pub const EXCLUDED_CATEGORIES: [&str; 2] = ["feed", "live"];
+/// 整类不收录的分类。
+pub const EXCLUDED_CATEGORIES: [&str; 1] = ["live"];
 
 pub fn category_in_scope(category: &str) -> bool {
     FIRST_BATCH_CATEGORIES.contains(&category)
@@ -204,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_excludes_gossip_and_live() {
+    fn scope_includes_articles_and_excludes_live() {
         for category in EXCLUDED_CATEGORIES {
             assert!(!category_in_scope(category));
         }

@@ -131,9 +131,12 @@ pub async fn item(
     if visible.way == Way::Embed {
         // 有地址模板的源可以直接给出嵌入页；靠插件现取的嵌入页在打开作品的流程里处理（第二期）。
         let url = visible.embed_template.as_deref().and_then(|template| {
+            if template == "{page}" {
+                return state.url_policy.check(&visible.item.landing_url);
+            }
             probe::embed_url(template, &visible.item.source_item_id, &state.url_policy)
         });
-        body["embed"] = json!({"url": url.map(String::from)});
+        body["embed"] = json!({"url": visible.verified_embed.or_else(|| url.map(String::from))});
     }
     Ok(Json(body))
 }
@@ -164,17 +167,29 @@ pub(super) fn tile(
     confidence: &str,
     cover_direct: bool,
 ) -> Value {
+    // 标题推断只用于本机兴趣学习，不替换作品自身的标签。
+    let title = item.title.to_lowercase();
+    let mut inferred: Vec<_> = state
+        .tags
+        .title_suggestions(&title)
+        .filter(|term| !item.tags.iter().any(|tag| tag == term))
+        .collect();
+    inferred.sort_unstable();
+    inferred.dedup();
     let mut tile = json!({
         "id": item.id,
         "kind": item.media_kind,
         "category": item.category,
         "source": item.source_key,
+        "source_url": state.url_policy.check(&item.landing_url).map(String::from),
         "title": item.title,
         "subtitle": item.subtitle,
         "cover": {"url": cover_url(state, item, cover_direct), "aspect": item.cover_aspect},
         "duration_seconds": item.duration_seconds,
+        "page_count": item.page_count.or(item.first_page_count),
         "language": item.language,
         "tags": item.tags,
+        "title_tags": inferred,
         "source_tags": item.source_tags.0,
         "authors": item.authors.0,
         "orientation": item.orientation,
@@ -184,6 +199,9 @@ pub(super) fn tile(
         "way": way,
         "confidence": confidence,
     });
+    if way == Way::External && matches!(item.media_kind.as_str(), "video" | "voice") {
+        tile["can_try"] = json!(!item.frame_blocked);
+    }
     if way == Way::Direct && matches!(item.media_kind.as_str(), "video" | "voice") {
         tile["play"] = json!({
             "url": format!("/media/play/{}", item.id),

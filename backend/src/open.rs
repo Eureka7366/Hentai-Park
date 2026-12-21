@@ -28,6 +28,8 @@ const PAGES_TTL: Duration = Duration::from_secs(3600);
 const MIN_PAGES_TTL: Duration = Duration::from_secs(60);
 const SIGNED_URL_MARGIN: Duration = Duration::from_secs(120);
 pub const MAX_CHAPTERS: usize = 2000;
+/// 音轨编号包含完整的作品路径和轨道后缀，非 ASCII 路径通常经过百分号编码。
+pub const MAX_EPISODE_CHARS: usize = 768;
 pub const MAX_PAGES: usize = 1000;
 /// 一话里最多替多少页去问源站要地址（延迟解析的页）。再多就截断，对源站保持克制。
 pub const MAX_TOKEN_PAGES: usize = 40;
@@ -75,6 +77,14 @@ pub async fn detail(state: &AppState, item: &ItemRow) -> Result<DetailRow, OpenE
                 .host_call(move |host| host.invoke(&source, "detail", &[json!(id)], timeout))
                 .await?;
             let parsed = parse_detail(&value, &state.url_policy);
+            if item.media_kind == "comic" {
+                let total = crate::crawl::page_count(&value["pages"]);
+                let first = value["chapters"]
+                    .as_array()
+                    .and_then(|chapters| chapters.first())
+                    .and_then(|chapter| crate::crawl::page_count(&chapter["count"]));
+                store::open::save_counts(&state.db, item.id, total, first).await?;
+            }
             Ok(store::open::put_detail(
                 &state.db,
                 item.id,
@@ -102,6 +112,11 @@ pub fn parse_detail(value: &Value, policy: &MediaUrlPolicy) -> ParsedDetail {
         Value::Number(number) => Some(number.to_string()),
         _ => None,
     };
+    let id_limit = if value["voiceRoot"].is_object() {
+        MAX_EPISODE_CHARS
+    } else {
+        200
+    };
     let mut chapters: Vec<Chapter> = value["chapters"]
         .as_array()
         .map(Vec::as_slice)
@@ -109,7 +124,7 @@ pub fn parse_detail(value: &Value, policy: &MediaUrlPolicy) -> ParsedDetail {
         .iter()
         .filter_map(|chapter| {
             Some(Chapter {
-                id: text(&chapter["id"]).filter(|id| id.chars().count() <= 200)?,
+                id: text(&chapter["id"]).filter(|id| id.chars().count() <= id_limit)?,
                 title: text(&chapter["title"])
                     .map(|title| title.chars().take(200).collect())
                     .unwrap_or_default(),
@@ -146,9 +161,9 @@ pub async fn embed_url(
     template: Option<&str>,
     episode: &str,
 ) -> Option<String> {
-    if let Some(url) = template
-        .and_then(|template| probe::embed_url(template, &item.source_item_id, &state.url_policy))
-    {
+    if let Some(url) = template.and_then(|template| {
+        probe::episode_embed_url(template, &item.source_item_id, episode, &state.url_policy)
+    }) {
         return Some(url.into());
     }
     let timeout = state.settings.host_timeout;
@@ -186,9 +201,44 @@ impl From<PagesRow> for Pages {
     }
 }
 
+/// 格子只需张数。详情没有时取首话清单的原始长度，不逐页解析令牌。
+pub async fn page_count(state: &AppState, item: &ItemRow) -> Result<i32, OpenError> {
+    if let Some(n) = item.page_count.or(item.first_page_count) {
+        return Ok(n);
+    }
+    let chapter = first_chapter(state, item).await?;
+    state
+        .open_flights
+        .run((item.id, chapter.clone()), async {
+            if let Some(n) = store::open::known_count(&state.db, item.id).await? {
+                return Ok(n);
+            }
+            let timeout = state.settings.host_timeout;
+            let (source, id) = (item.source_key.clone(), item.source_item_id.clone());
+            let count = state
+                .host_call(move |host| {
+                    let value =
+                        host.invoke(&source, "chapter", &[json!(id), json!(chapter)], timeout)?;
+                    Ok(raw_count(&value))
+                })
+                .await?
+                .ok_or(OpenError::NoPages)?;
+            store::open::save_counts(&state.db, item.id, None, Some(count)).await?;
+            Ok(count)
+        })
+        .await
+}
+
+fn raw_count(value: &Value) -> Option<i32> {
+    i32::try_from(value["pages"].as_array()?.len())
+        .ok()
+        .filter(|n| *n > 0)
+}
+
 /// 取漫画一话的图片地址。`chapter` 为空表示第一话。
 pub async fn pages(state: &AppState, item: &ItemRow, chapter: &str) -> Result<Pages, OpenError> {
-    let chapter = if chapter.is_empty() {
+    let default_chapter = chapter.is_empty();
+    let chapter = if default_chapter {
         first_chapter(state, item).await?
     } else {
         chapter.to_owned()
@@ -209,14 +259,14 @@ pub async fn pages(state: &AppState, item: &ItemRow, chapter: &str) -> Result<Pa
                 item.source_item_id.clone(),
                 chapter.clone(),
             );
-            let pages = state
+            let (count, pages) = state
                 .host_call(move |host| {
                     let can_resolve_image = host
                         .sources()?
                         .iter()
                         .any(|entry| entry.key == source && entry.can_resolve_image);
                     let value = host.invoke(&source, "chapter", &[json!(id), json!(wanted)], timeout)?;
-                    Ok(parse_pages(&value, &policy, |index, token| {
+                    Ok((raw_count(&value), parse_pages(&value, &policy, |index, token| {
                         if !can_resolve_image {
                             return None;
                         }
@@ -224,9 +274,13 @@ pub async fn pages(state: &AppState, item: &ItemRow, chapter: &str) -> Result<Pa
                             "id": id, "chapterId": wanted, "index": index, "token": token, "retry": 0,
                         });
                         host.invoke(&source, "resolveImage", &[request], timeout).ok()
-                    }))
+                    })))
                 })
-                .await??;
+                .await?;
+            if default_chapter {
+                store::open::save_counts(&state.db, item.id, None, count).await?;
+            }
+            let pages = pages?;
             if pages.is_empty() {
                 return Err(OpenError::NoPages);
             }

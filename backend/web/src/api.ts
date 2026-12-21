@@ -72,8 +72,10 @@ export function search(
   query: string,
   offset: number,
   signal?: AbortSignal,
+  category?: string | null,
 ): Promise<{ items: Tile[]; next_offset: number | null }> {
   const params = new URLSearchParams({ q: query, client, offset: String(offset), limit: "30" });
+  if (category) params.set("category", category);
   return request(`/api/v1/search?${params}`, { signal });
 }
 
@@ -89,6 +91,10 @@ export function open(id: number, episode: string, signal?: AbortSignal): Promise
   const params = new URLSearchParams({ client });
   if (episode) params.set("episode", episode);
   return request(`/api/v1/items/${id}/open?${params}`, { signal });
+}
+
+export function pageCount(id: number, signal: AbortSignal): Promise<{ page_count: number }> {
+  return request(`/api/v1/items/${id}/pages?client=${client}&count_only=true`, { signal });
 }
 
 export function pages(id: number, chapter: string, signal?: AbortSignal): Promise<PageList> {

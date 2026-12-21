@@ -1,56 +1,23 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
-import { catalog } from "../api";
+import { CategoryTabs } from "../components/CategoryTabs";
 import { Grid } from "../components/Grid";
 import { GridSkeleton, Notice, Spinner } from "../components/Status";
 import { useFeed } from "../feed";
 import { type Route, itemHref, useStorage } from "../hooks";
 import { Icon } from "../icons";
-import { categoryLabel } from "../labels";
 import { updateSettings } from "../storage";
-import type { Catalog } from "../types";
 import { Swipe } from "./Swipe";
 
 export function Home({ route, active }: { route: Route; active: boolean }) {
   const settings = useStorage();
-  const [category, setCategory] = useState<string | null>(null);
-  const [categories, setCategories] = useState<Catalog["categories"]>([]);
+  const [category, setCategory] = useState<string | null>(route.tab === "home" ? route.category : null);
   const mode = settings.mode;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    catalog(controller.signal).then(
-      (value) => setCategories(value.categories),
-      () => undefined,
-    );
-    return () => controller.abort();
-  }, []);
-
-  const visible = categories.filter((entry) => !settings.excluded.includes(entry.key));
-  // 选中的分类被关掉或没有内容了：回到全部。
-  useEffect(() => {
-    if (category && categories.length > 0 && !visible.some((entry) => entry.key === category)) setCategory(null);
-  }, [category, categories, settings.excluded]);
 
   return (
     <div class={mode === "swipe" ? "home is-swipe" : "home"}>
       <header class="home-bar">
-        <nav class="chips" aria-label="分类">
-          <button type="button" class="chip" aria-pressed={category === null} onClick={() => setCategory(null)}>
-            推荐
-          </button>
-          {visible.map((entry) => (
-            <button
-              type="button"
-              class="chip"
-              key={entry.key}
-              aria-pressed={category === entry.key}
-              onClick={() => setCategory(entry.key)}
-            >
-              {categoryLabel(entry.key)}
-            </button>
-          ))}
-        </nav>
+        <CategoryTabs selected={category} select={setCategory} />
         <div class="segmented" role="group" aria-label="浏览方式">
           <button type="button" aria-pressed={mode === "grid"} onClick={() => updateSettings({ mode: "grid" })} aria-label="格子">
             <Icon name="grid" width="18" height="18" />

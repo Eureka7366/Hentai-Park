@@ -1,6 +1,6 @@
 // 后台接口返回的数据形状。字段含义见 backend/docs/API.md。
 
-export type Kind = "video" | "voice" | "comic" | "novel";
+export type Kind = "video" | "voice" | "comic" | "novel" | "article";
 export type Way = "direct" | "embed" | "external";
 export type Why = "interest" | "hot" | "explore" | "probe";
 export type ClientClass = "ios" | "android" | "desktop";
@@ -15,14 +15,18 @@ export interface Tile {
   subtitle: string;
   cover: { url: string; aspect: number | null };
   duration_seconds: number | null;
+  page_count?: number | null;
   language: string;
   tags: string[];
+  title_tags?: string[];
   authors: string[];
   orientation: "" | "portrait" | "landscape" | "square";
   region: string;
   skin: string;
   hot_rank: number | null;
   way: Way;
+  can_try?: boolean;
+  source_url?: string | null;
   play?: { url: string; report_url: string };
   why?: Why;
 }
@@ -43,7 +47,14 @@ export interface RecommendPage {
   explain: Explain;
 }
 
+export type ArticleBlock =
+  | { type: "text"; text: string }
+  | { type: "quote"; text: string }
+  | { type: "image"; url: string; caption?: string }
+  | { type: "video"; play_url: string; report_url: string; preview: string | null; caption?: string };
+
 export type Watch =
+  | { way: "direct"; blocks: ArticleBlock[]; truncated?: boolean }
   | { way: "direct"; play_url: string; report_url: string; format: "file" | "hls" | null; qualities: number[] }
   | { way: "direct"; pages_url: string }
   | { way: "direct"; text_url: string }
@@ -56,6 +67,8 @@ export interface Opened extends Tile {
   episodes: { id: string; title: string }[];
   source_url: string | null;
   watch: Watch;
+  frames?: string[];
+  alternatives?: { url: string; format: "file" | "hls"; quality: number }[];
 }
 
 export interface PageList {
@@ -72,6 +85,7 @@ export interface TextChapter {
 }
 
 export interface Catalog {
+  suggestions?: Record<string, string[]>;
   categories: { key: string; count: number }[];
   tags: { tag: string; count: number }[];
 }

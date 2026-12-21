@@ -24,7 +24,7 @@ use crate::{
     store::play::{bump, Counter},
 };
 
-const MAX_EPISODE_CHARS: usize = 200;
+use crate::open::MAX_EPISODE_CHARS;
 
 #[derive(Debug, Deserialize)]
 pub struct PlayParams {
@@ -33,12 +33,21 @@ pub struct PlayParams {
     episode: Option<String>,
     /// 清晰度上限，例如 720。
     q: Option<i32>,
+    line: Option<usize>,
 }
 
 /// 只有“已准入的源 + 这类浏览器测过可以直连”的视频和音频能走到这里。
-async fn playable(state: &AppState, id: i64, class: ClientClass) -> Result<Visible, ApiError> {
+async fn playable(
+    state: &AppState,
+    id: i64,
+    class: ClientClass,
+    episode: &str,
+) -> Result<Visible, ApiError> {
     let visible = visible_item(state, id, class).await?;
-    if !matches!(visible.item.media_kind.as_str(), "video" | "voice") {
+    if !matches!(
+        visible.item.media_kind.as_str(),
+        "video" | "voice" | "article"
+    ) {
         return Err(ApiError::not_found());
     }
     if visible.way != Way::Direct {
@@ -46,6 +55,18 @@ async fn playable(state: &AppState, id: i64, class: ClientClass) -> Result<Visib
             "not_direct",
             "这类浏览器上不能直接播放这个源的内容",
         ));
+    }
+    if visible.item.media_kind == "article" {
+        let article = crate::article::fetch(state, &visible.item)
+            .await
+            .map_err(super::open::article_error)?;
+        if !article.blocks.iter().any(|block| {
+            matches!(block,
+                crate::article::Block::Video { id, .. } if id == episode
+            )
+        }) {
+            return Err(ApiError::not_found());
+        }
     }
     Ok(visible)
 }
@@ -86,7 +107,7 @@ pub async fn play(
 ) -> Result<Response, ApiError> {
     let class = client_class(params.client.as_deref(), &headers)?;
     let episode = episode(&params)?;
-    let visible = playable(&state, id, class).await?;
+    let visible = playable(&state, id, class, episode).await?;
     let source = visible.item.source_key.as_str();
     let resolved = match play::resolve(&state, &visible.item, episode).await {
         Ok(resolved) => resolved,
@@ -98,10 +119,13 @@ pub async fn play(
         }
     };
     // 缓存里的地址在交出去之前再过一遍地址规则。
-    let target = play::pick_line(&resolved.lines, params.q)
-        .and_then(|line| state.url_policy.check(&line.url))
-        .and_then(|url| HeaderValue::from_str(url.as_str()).ok())
-        .ok_or_else(|| play_error(PlayError::NoLines))?;
+    let target = match params.line {
+        Some(index) => resolved.lines.get(index),
+        None => play::pick_line(&resolved.lines, params.q),
+    }
+    .and_then(|line| state.url_policy.check(&line.url))
+    .and_then(|url| HeaderValue::from_str(url.as_str()).ok())
+    .ok_or_else(|| play_error(PlayError::NoLines))?;
     count(&state, source, class, Counter::Redirects).await;
     Ok(redirect(target))
 }
@@ -121,7 +145,7 @@ pub async fn check(
 ) -> Result<Json<Value>, ApiError> {
     let class = client_class(params.client.as_deref(), &headers)?;
     let episode = episode(&params)?;
-    let visible = playable(&state, id, class).await?;
+    let visible = playable(&state, id, class, episode).await?;
     let source = visible.item.source_key.as_str();
     count(&state, source, class, Counter::Failures).await;
     match play::recheck(&state, &visible.item, episode).await {

@@ -58,7 +58,6 @@ export async function runProbe({ page: pageUrl, clientClass = "desktop", timeout
   const { chromium, devices } = require("playwright");
   const browser = await chromium.launch({
     headless: !headed,
-    args: ["--autoplay-policy=no-user-gesture-required"],
   });
   try {
     const context = await browser.newContext({
@@ -67,7 +66,31 @@ export async function runProbe({ page: pageUrl, clientClass = "desktop", timeout
     });
     const page = await context.newPage();
 
-    // 记下每个地址在网络层的第一次结果。
+    await page.exposeBinding("__parkObserveFrame", async ({ frame }, id, duration) => {
+      if (frame !== page.mainFrame() || !Number.isSafeInteger(id)) return false;
+      const node = await page.$(`iframe[data-sample="${id}"]`);
+      const child = await node?.contentFrame();
+      if (!child) return false;
+      const starts = new Map();
+      for (let n = 0; n < 12 && !child.isDetached(); n++) {
+        await page.waitForTimeout(500);
+        const descendants = [child];
+        for (let i = 0; i < descendants.length && i < 8; i++) descendants.push(...descendants[i].childFrames());
+        const media = (await Promise.all(descendants.slice(0, 8).map((frame) => frame.evaluate((expected) =>
+          [...document.querySelectorAll("video,audio")].filter((v) => {
+            const rect = v.getBoundingClientRect();
+            return !v.paused && v.currentSrc && v.readyState >= 2 && rect.width > 90 &&
+              rect.bottom > 0 && rect.top < innerHeight && (!expected || v.duration >= expected * 0.8) &&
+              !v.closest('[class*="advert" i], [class*="preroll" i], [class*="ad-container" i]');
+          }).map(v => [v.currentSrc, v.currentTime]), duration).catch(() => [])))).flat();
+        for (const [src, position] of media) {
+          if (!starts.has(src)) starts.set(src, position);
+          if (position - starts.get(src) > 0.75) return true;
+        }
+      }
+      return false;
+    });
+    // 同一请求重定向时，按最终响应判断原地址。
     const seen = new Map();
     page.on("response", async (response) => {
       const url = response.url();
@@ -76,6 +99,9 @@ export async function runProbe({ page: pageUrl, clientClass = "desktop", timeout
       }
       const record = { status: response.status(), headers: response.headers(), referer_sent: false };
       seen.set(url, record);
+      for (let r = response.request().redirectedFrom(); r; r = r.redirectedFrom()) {
+        if (!r.url().startsWith(backend)) seen.set(r.url(), record);
+      }
       try {
         const headers = await response.request().allHeaders();
         record.referer_sent = Boolean(headers.referer);

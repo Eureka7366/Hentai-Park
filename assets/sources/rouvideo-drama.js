@@ -93,7 +93,7 @@ Park.register({
       "熟女": "ناضجات"
     }
   },
-  key: 'rouvideo-drama', name: '肉视频短剧', version: '0.0.3', minAppVersion: '0.9.2', type: 'video', category: 'aiDrama', color: '#B58CFF',
+  key: 'rouvideo-drama', name: '肉视频短剧', version: '0.0.4', minAppVersion: '0.9.2', type: 'video', category: 'aiDrama', color: '#B58CFF',
   description: 'AI短剧，支持推荐、搜索和分集播放', homepage: 'https://rou.video/series', domains: ['rou.video'], language: 'zh',
   linkPatterns: ['rou\\.video/s/([a-z0-9]+)(?:[/?#]|$)'], idPattern: '^[a-z0-9]{10,40}$',
   imageNetwork: {mode: 'browser', origin: 'https://rou.video', domains: ['v.rn252.xyz']}, imageHeaders: {Referer: 'https://rou.video/'},
@@ -128,6 +128,29 @@ Park.register({
     for (const a of doc.querySelectorAll('main a[href]')) { const m = /(?:[?&])page=(\d+)/.exec(a.getAttribute('href') || ''); if (m) totalPages = Math.max(totalPages, Number(m[1])); }
     return {page, totalPages, hasNext: totalPages > page};
   },
+  // 新版页面以路由数据替代卡片。只读取字符串字面量，不执行页面脚本。
+  routeData(doc) {
+    return [...doc.querySelectorAll('script[data-tsr-stream-part]')].map(node => node.textContent || '').join('\n');
+  },
+  routeList(doc, page, search = false) {
+    const raw = this.routeData(doc), items = [], seen = new Set();
+    const rows = [...raw.matchAll(/\{id:"([a-z0-9]{10,40})",name:("(?:\\.|[^"\\])*"),status:/g)];
+    for (let i = 0; i < rows.length; i++) {
+      const [match, id, name] = rows[i];
+      const part = raw.slice(rows[i].index + match.length, Math.min(rows[i].index + match.length + 8192, rows[i+1]?.index ?? raw.length));
+      const image = /,coverImageUrl:("(?:\\.|[^"\\])*")/.exec(part);
+      if (!image || seen.has(id)) continue;
+      try {
+        const title = JSON.parse(name).trim(), cover = this.absolute(JSON.parse(image[1]));
+        if (!title || !cover) continue;
+        items.push({id, title, cover, coverAspect: 3 / 4, url: this.BASE + '/s/' + id});
+        seen.add(id);
+      } catch (_) { continue; }
+    }
+    if (!items.length && (!search || !raw)) throw Park.error('PARSE', 'AI短剧列表解析失败');
+    const totalPages = Number(/,totalPage:(\d+)/.exec(raw)?.[1]) || page;
+    return {items, page, totalPages, hasNext: page < totalPages};
+  },
   async feed(key, req = {}) {
     const page = this.page(req.page), options = req.options || {};
     if (key === 'recommend' && page > 1) return {items: [], page, totalPages: 1, hasNext: false};
@@ -135,7 +158,7 @@ Park.register({
     const params = {tag: 'AI短劇', page};
     if (key === 'category') { const tag = String(options.category || 'AI短劇'); if (!this.feeds[2].options[0].values.some(v => v.value === tag)) throw Park.error('CONFIG', 'AI短剧列表选项无效'); params.tag = tag; }
     const doc = await this.doc(key === 'recommend' ? '/home' : '/series', key === 'recommend' ? undefined : params), main = doc.querySelector('main');
-    if (!main) throw Park.error('PARSE', 'AI短剧列表解析失败');
+    if (!main) return this.routeList(doc, page);
     const section = key === 'recommend' ? [...main.querySelectorAll('section')].find(s => Park.html.text(s.querySelector('h2')) === 'AI短劇') : main;
     if (!section) throw Park.error('PARSE', 'AI短剧列表解析失败');
     const items = this.cards(section);
@@ -146,16 +169,22 @@ Park.register({
     const keyword = String(req.keyword || '').trim(), page = this.page(req.page);
     if (!keyword) return {items: [], page, totalPages: 0, hasNext: false};
     const doc = await this.doc('/search', {q: keyword, tab: 'series', page}), main = doc.querySelector('main');
-    if (!main) throw Park.error('PARSE', 'AI短剧列表解析失败');
+    if (!main) return this.routeList(doc, page, true);
     return {...this.pageInfo(doc, page), items: this.cards(main)};
   },
   async detail(value) {
-    const id = this.id(value), doc = await this.doc('/s/' + id), title = Park.html.text(doc.querySelector('h1')), cover = this.absolute(doc.querySelector('meta[property="og:image"]')?.getAttribute('content'));
+    const id = this.id(value), doc = await this.doc('/s/' + id), title = Park.html.text(doc.querySelector('h1')) || doc.querySelector('meta[property="og:title"]')?.getAttribute('content'), cover = this.absolute(doc.querySelector('meta[property="og:image"]')?.getAttribute('content'));
     if (!title || !cover) throw Park.error('PARSE', 'AI短剧详情解析失败');
     const grid = [...doc.querySelectorAll('main section')].find(s => Park.html.text(s.querySelector('h2')) === '選集');
-    if (!grid) throw Park.error('PARSE', 'AI短剧详情解析失败');
     const chapters = [], seen = new Set();
-    for (const a of grid.querySelectorAll('a[href^="/v/"]')) {
+    if (!grid) {
+      const block = this.routeData(doc).split('episodes:')[1]?.split('],more:')[0] || '';
+      for (const m of block.matchAll(/\{id:"([a-z0-9]{10,40})",name:("(?:\\.|[^"\\])*"),episode:(\d+),/g)) {
+        if (seen.has(m[1])) continue;
+        seen.add(m[1]);
+        chapters.push({id: m[1], title: JSON.parse(m[2]) || m[3], order: Number(m[3])});
+      }
+    } else for (const a of grid.querySelectorAll('a[href^="/v/"]')) {
       const m = /^\/v\/([a-z0-9]{10,40})$/.exec(a.getAttribute('href') || ''), match = /^第\s*(\d+)\s*集/.exec(Park.html.text(a));
       if (!m || !match || seen.has(m[1])) throw Park.error('PARSE', 'AI短剧详情解析失败');
       seen.add(m[1]); chapters.push({id: m[1], title: match[0], order: Number(match[1])});

@@ -3,8 +3,10 @@
 //! 不带参数：启动服务。`healthcheck`：问一下本机正在运行的服务是否就绪（给容器的健康检查用）。
 
 use std::{
-    io::{IsTerminal, Read, Write},
+    fs,
+    io::{self, IsTerminal, Read, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
+    path::Path,
     process::ExitCode,
     sync::Arc,
     time::Duration,
@@ -111,6 +113,35 @@ fn init_logging() {
     }
 }
 
+fn install_storage_key(data_dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(data_dir)?;
+    let key_file = data_dir.join("source-storage.key");
+    if !key_file.try_exists()? {
+        let mut pending = tempfile::NamedTempFile::new_in(data_dir)?;
+        pending.write_all(&rand::random::<[u8; 32]>())?;
+        pending.as_file().sync_all()?;
+        if let Err(error) = pending.persist_noclobber(&key_file) {
+            if error.error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error.error);
+            }
+        }
+        #[cfg(unix)]
+        fs::File::open(data_dir)?.sync_all()?;
+    }
+    let metadata = fs::symlink_metadata(&key_file)?;
+    if !metadata.is_file() || metadata.len() != 32 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    park_storage::privacy::install(fs::read(key_file)?)
+}
+
 #[tokio::main]
 async fn run() -> Result<(), String> {
     let config = Config::from_env().map_err(|error| format!("配置有误：{error}"))?;
@@ -123,6 +154,8 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|error| format!("数据库结构迁移失败：{error}"))?;
 
+    install_storage_key(&config.data_dir)
+        .map_err(|error| format!("初始化插件存储密钥失败：{error}"))?;
     let options = CatalogOptions {
         data_dir: config.data_dir.clone(),
         sources_dir: config.sources_dir.clone(),

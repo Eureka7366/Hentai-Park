@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
-import { playUrl } from "../api";
+import { open, pageCount, playUrl, sendEvents } from "../api";
 import { canHover } from "../hooks";
 import { Icon } from "../icons";
-import { KIND_LABELS, categoryLabel, formatDuration } from "../labels";
-import { recordImpression } from "../profile";
-import { getSettings, isFavourite } from "../storage";
+import { KindIcon } from "./CategoryTabs";
+import { formatDuration } from "../labels";
+import { recordOpen, recordImpression } from "../profile";
+import { toast } from "../toast";
+import { addHistory, getSettings, isFavourite } from "../storage";
 import type { Tile as TileData } from "../types";
 import { type Attached, attach } from "../video";
 
@@ -158,7 +160,7 @@ function FrameCover({ tile }: { tile: TileData }) {
     <div class="tile-frame" ref={box} data-stage={stage}>
       {stage !== "still" && (
         <div class="tile-cover-missing" aria-hidden="true">
-          {KIND_LABELS[tile.kind]}
+          <KindIcon kind={tile.kind} />
         </div>
       )}
       <canvas ref={canvas} class={stage === "still" ? "tile-frame-pic is-on" : "tile-frame-pic"} />
@@ -185,9 +187,75 @@ interface Props {
   onMenu: (tile: TileData, anchor: HTMLElement) => void;
 }
 
+const counts = new Map<number, number>();
+
+function PageCount({ tile }: { tile: TileData }) {
+  const label = useRef<HTMLSpanElement>(null);
+  const [cached, setCount] = useState(() => counts.get(tile.id));
+  const count = tile.page_count ?? cached;
+  useEffect(() => {
+    if (count || !label.current || tile.way !== "direct") return;
+    const controller = new AbortController();
+    let cancel: (() => void) | undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) {
+        cancel?.();
+        cancel = undefined;
+        return;
+      }
+      // 与无封面预览共用并发限制，提前一屏补齐未知张数，只取数字。
+      cancel = scheduleFrame((done) => {
+        observer.disconnect();
+        pageCount(tile.id, controller.signal).then(({ page_count }) => {
+          if (controller.signal.aborted || !page_count) return;
+          if (counts.size >= 500) counts.clear();
+          counts.set(tile.id, page_count);
+          setCount(page_count);
+        }, () => undefined).finally(done);
+      });
+    }, { rootMargin: "700px 0px" });
+    observer.observe(label.current.parentElement ?? label.current);
+    return () => { observer.disconnect(); controller.abort(); cancel?.(); };
+  }, [tile.id, tile.way, count]);
+  return <span ref={label} class={count ? "badge-sep" : ""}>{count ? count + "P" : ""}</span>;
+}
+
+async function visitSource(tile: TileData, href: string) {
+  // 点击时同步打开标签页，避免异步取地址后被浏览器拦截。
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) { location.href = href; return; }
+  tab.opener = null;
+  tab.document.title = "正在打开源站";
+  tab.document.body.textContent = "正在打开源站…";
+  try {
+    const item = await open(tile.id, "");
+    if (tab.closed) return;
+    const url = new URL(item.source_url ?? "");
+    if (!["https:", "http:"].includes(url.protocol)) throw new Error();
+    const link = tab.document.createElement("a");
+    link.href = url.href;
+    link.rel = "noreferrer noopener";
+    tab.document.body.append(link);
+    link.click();
+  } catch {
+    tab.close();
+    location.href = href;
+    toast("暂时获取不到源站地址");
+    return;
+  }
+  trackVisit(tile);
+}
+
+function trackVisit(tile: TileData) {
+  recordOpen(tile);
+  addHistory(tile.id);
+  if (!getSettings().incognito) sendEvents({ opens: [tile.id] });
+}
+
 export function Tile({ tile, href, onMenu }: Props) {
   const root = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const [opening, setOpening] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -227,9 +295,19 @@ export function Tile({ tile, href, onMenu }: Props) {
 
   const duration = formatDuration(tile.duration_seconds);
   const favourite = isFavourite(tile.id);
+  const destination = tile.way === "external" && tile.source_url;
   return (
-    <article class="tile" ref={root} onMouseEnter={enter} onMouseLeave={leave}>
-      <a class="tile-link" href={href} aria-label={tile.title}>
+    <article class="tile" data-kind={tile.kind} data-category={tile.category} ref={root} onMouseEnter={enter} onMouseLeave={leave}>
+      <a class="tile-link" href={destination || href}
+        target={destination ? "_blank" : undefined} rel={destination ? "noopener noreferrer" : undefined} aria-label={tile.title} aria-busy={opening}
+        onClick={(event) => {
+          if (tile.way !== "external") return;
+          if (destination) return trackVisit(tile);
+          event.preventDefault();
+          if (opening) return;
+          setOpening(true);
+          void visitSource(tile, href).finally(() => setOpening(false));
+        }}>
         <div class="tile-cover" style={{ aspectRatio: String(tileAspect(tile)) }}>
           {!tile.cover.url && tile.kind === "novel" ? (
             // 没有封面的小说：用书名做一张文字封面。
@@ -241,7 +319,7 @@ export function Tile({ tile, href, onMenu }: Props) {
             <FrameCover tile={tile} />
           ) : coverFailed || !tile.cover.url ? (
             <div class="tile-cover-missing" aria-hidden="true">
-              {KIND_LABELS[tile.kind]}
+              <KindIcon kind={tile.kind} />
             </div>
           ) : (
             <img
@@ -266,13 +344,14 @@ export function Tile({ tile, href, onMenu }: Props) {
             />
           )}
           <span class="badge badge-kind">
-            {KIND_LABELS[tile.kind]}
-            {duration && <span class="badge-sep">{duration}</span>}
+            <KindIcon kind={tile.kind} />
+            {tile.kind === "comic" && <PageCount tile={tile} />}
+            {tile.kind !== "comic" && duration && <span class="badge-sep">{duration}</span>}
           </span>
           {tile.way === "external" && (
             <span class="badge badge-way">
               <Icon name="external" width="12" height="12" />
-              去源站看
+              {opening ? "正在打开…" : "去源站看"}
             </span>
           )}
           {favourite && (
@@ -284,7 +363,9 @@ export function Tile({ tile, href, onMenu }: Props) {
         <h3 class="tile-title">{tile.title}</h3>
       </a>
       <div class="tile-meta">
-        <span class="tile-category">{categoryLabel(tile.category)}</span>
+        {tile.way === "external" && tile.can_try !== false && (tile.kind === "video" || tile.kind === "voice") && (
+          <a class="tile-try" href={href} aria-label={`尝试站内播放 ${tile.title}`}>站内试播</a>
+        )}
         {tile.tags.length > 0 && <span class="tile-tag">{tile.tags.slice(0, 2).join(" · ")}</span>}
         <button
           type="button"

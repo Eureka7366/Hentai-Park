@@ -29,6 +29,7 @@ required-features = ["demo"]
 [dependencies]
 park-net = { path = "../native/park-net" }
 park-runtime = { path = "../native/park-runtime" }
+park-storage = { path = "../native/park-storage" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "matched-path"] }
 bytes = "1"
@@ -47,6 +48,7 @@ serde_json = "1"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "json", "uuid", "time"] }
 subtle = "2"
+tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net"] }
@@ -60,7 +62,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 park-backend = { path = ".", features = ["demo"] }
-tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// 第一期收进目录的作品类型。
-const INDEXED_KINDS: [&str; 4] = ["video", "voice", "comic", "novel"];
+const INDEXED_KINDS: [&str; 5] = ["video", "voice", "comic", "novel", "article"];
 const MAX_PAGES: u32 = 5;
 
 #[derive(Debug, thiserror::Error)]
@@ -270,6 +270,15 @@ fn list_items(reply: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// 只接受明确的正整数；插件常用 0 表示未知。
+pub fn page_count(value: &Value) -> Option<i32> {
+    value
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|n| *n > 0)
+}
+
 /// 把插件给的一条 WorkItem 变成目录里的一行。
 pub fn map_item(
     source: &SourceDescriptor,
@@ -292,7 +301,9 @@ pub fn map_item(
     let media_kind = Some(text("mediaKind"))
         .filter(|kind| !kind.is_empty())
         .unwrap_or(&source.kind);
-    if !INDEXED_KINDS.contains(&media_kind) {
+    if !INDEXED_KINDS.contains(&media_kind)
+        || (media_kind == "article") != (source.category == "feed")
+    {
         return Mapped::Skipped;
     }
     let source_tags = strings(&value["tags"], 64, 64);
@@ -323,6 +334,10 @@ pub fn map_item(
         category: source.category.clone(),
         title: truncate(title, 500),
         subtitle: truncate(subtitle, 1000),
+        landing_url: url_policy
+            .check(text("url"))
+            .map(String::from)
+            .unwrap_or_default(),
         cover_url: url_policy
             .check(text("cover"))
             .map(String::from)
@@ -333,6 +348,11 @@ pub fn map_item(
         skin: facets.skin.to_owned(),
         hot_rank: None,
         tags,
+        page_count: if media_kind == "comic" {
+            page_count(&value["pages"])
+        } else {
+            None
+        },
         duration_seconds: duration_seconds(&value["duration"]),
         language: truncate(text("language"), 16),
         source_tags,

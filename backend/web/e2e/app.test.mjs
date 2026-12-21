@@ -76,12 +76,17 @@ async function idOf(page, title) {
   return id;
 }
 
-/** 等列表换成只有这个分类的内容。 */
-const onlyCategory = (page, label) =>
+/** 用设置隔离模拟源，顶栏只展示媒体类型。 */
+const visitCategory = (key) => visit(DESKTOP, {
+  adult: true, onboarded: true,
+  excluded: ["adult", "shortvideo", "recording", "anime", "jav", "doujin", "novel", "feed"].filter((name) => name !== key),
+});
+
+const onlyCategory = (page, key) =>
   page.waitForFunction((wanted) => {
-    const labels = [...document.querySelectorAll(".tile-category")].map((node) => node.textContent);
-    return labels.length > 0 && labels.every((text) => text === wanted);
-  }, label);
+    const tiles = [...document.querySelectorAll(".tile")];
+    return tiles.length > 0 && tiles.every((tile) => tile.dataset.category === wanted);
+  }, key);
 
 const openItem = (page, id) => page.evaluate((value) => void (location.hash = `#/item/${value}`), id);
 const fromBrowser = (path) => stack.origin.log.filter((entry) => entry.browser && entry.path.startsWith(path));
@@ -95,10 +100,10 @@ test("首次进入：确认年龄、挑兴趣，然后看到带类型标记的�
   await page.getByRole("button", { name: "人妻", exact: true }).click();
   await page.getByRole("button", { name: "选好了（1）" }).click();
   await page.locator(".tile").first().waitFor();
-  const kinds = await page.locator(".tile .badge-kind").allTextContents();
+  const kinds = await page.locator(".tile .badge-kind .kind-icon").evaluateAll(icons => icons.map(icon => icon.getAttribute("aria-label")));
   assert.ok(kinds.length >= 10);
-  assert.ok(kinds.every((text) => /^(视频|图集|音声|小说)/.test(text)), "每个格子都标了类型");
-  assert.ok(kinds.some((text) => text.startsWith("视频")) && kinds.some((text) => text.startsWith("图集")), "视频和图集混在一起");
+  assert.ok(kinds.every(kind => ["视频", "图片", "音频", "小说", "吃瓜"].includes(kind)));
+  assert.ok(kinds.includes("视频") && kinds.includes("图片"));
   // 刷新后不再问。
   await page.reload();
   await page.locator(".tile").first().waitFor();
@@ -108,11 +113,93 @@ test("首次进入：确认年龄、挑兴趣，然后看到带类型标记的�
 test("选了分类就只推荐这个分类", skip, async () => {
   const { page, context } = await visit();
   await page.locator(".tile").first().waitFor();
-  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "短视频" }).click();
+  const tabs = page.getByRole("navigation", { name: "分类" });
+  assert.deepEqual(await tabs.locator("button").allTextContents(), ["综合", "视频", "图片", "音频", "小说", "吃瓜"]);
+  assert.equal(await tabs.locator("button svg").count(), 6);
+  await tabs.getByRole("button", { name: "视频" }).click();
   await page.waitForFunction(() => {
-    const labels = [...document.querySelectorAll(".tile-category")].map((node) => node.textContent);
-    return labels.length > 0 && labels.every((label) => label === "短视频");
+    const tiles = [...document.querySelectorAll(".tile")];
+    return tiles.length > 0 && tiles.every((tile) => tile.dataset.kind === "video") &&
+      new Set(tiles.map(tile => tile.dataset.category)).size > 1;
   });
+  await tabs.getByRole("button", { name: "吃瓜" }).click();
+  await onlyCategory(page, "feed");
+  await page.locator('.tile[data-kind="article"] .kind-icon[aria-label="吃瓜"]').first().waitFor();
+  assert.equal(await page.locator('.tile[data-kind="article"]').count(), 2);
+  const query = `/api/v1/search?q=${encodeURIComponent("乐队")}&limit=1`;
+  const get = async (path) => (await page.request.get(stack.url + path)).json();
+  const first = await get(query + "&category=feed");
+  assert.equal(first.next_offset, 1);
+  const second = await get(query + "&category=feed&offset=1");
+  assert.notEqual(first.items[0].id, second.items[0].id);
+  assert.equal(second.next_offset, null);
+  assert.equal((await get(query)).items[0].source, "web-article");
+  await context.close();
+});
+
+test("吃瓜图文可搜索、放大切图，收藏和历史可回读", skip, async () => {
+  const { page, context } = await visit();
+  await page.getByRole("link", { name: "搜索" }).click();
+  await page.getByRole("searchbox").waitFor();
+  const view = page.locator(".view:not(.is-hidden)");
+  await view.getByRole("button", { name: "吃瓜" }).click();
+  await view.getByRole("link", { name: "音乐节", exact: true }).click();
+  const title = await view.locator(".tile-title").first().textContent();
+  const story = view.getByRole("link", { name: title, exact: true });
+  await story.click();
+  await page.locator(".article-reader > p").waitFor();
+  await page.getByRole("button", { name: "放大插图 1" }).click();
+  await page.getByRole("button", { name: "下一张" }).click();
+  await page.locator(".lightbox-count").filter({ hasText: "2 / 2" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".lightbox").waitFor({ state: "detached" });
+  await page.locator(".detail").getByRole("button", { name: "收藏", exact: true }).click();
+  await page.locator(".detail").getByRole("button", { name: "返回", exact: true }).click();
+  await story.waitFor();
+  await page.getByRole("link", { name: "收藏" }).click();
+  await page.waitForURL("**/#/library");
+  await page.reload();
+  await story.waitFor();
+  await view.getByRole("button", { name: "历史", exact: true }).click();
+  await story.click();
+  await page.locator(".article-reader h1").waitFor();
+  await page.locator(".article-footer").getByRole("link", { name: "乐队", exact: true }).click();
+  await page.waitForURL("**/search?*category=feed");
+  await page.reload();
+  await story.waitFor();
+  assert.equal(await view.getByRole("button", { name: "吃瓜" }).getAttribute("aria-pressed"), "true");
+  await context.close();
+});
+
+test("图文插图解码失败时显示位置，不留下空白的放大按钮", skip, async () => {
+  const { page, context } = await visit(PHONE);
+  await page.route("**/art/400x560/*.png", route =>
+    route.fulfill({ status: 200, contentType: "image/png", body: "invalid-image" }));
+  await page.getByRole("button", { name: "吃瓜" }).click();
+  await onlyCategory(page, "feed");
+  await page.locator(".tile-link").first().click();
+  await page.getByText("第 1 张图片加载失败", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "放大插图 1" }).count(), 0);
+  await page.getByRole("button", { name: "放大插图 2" }).waitFor();
+  await context.close();
+});
+
+test("手机吃瓜沉浸模式支持阅读全文与混排视频", skip, async () => {
+  const { page, context } = await visit(PHONE);
+  await page.getByRole("button", { name: "吃瓜" }).click();
+  await onlyCategory(page, "feed");
+  await page.getByRole("button", { name: "沉浸" }).click();
+  const first = page.locator('.slide[data-kind="article"]').first();
+  await first.locator(".article-teaser").waitFor();
+  assert.equal(await page.locator(".slide video, .slide-progress").count(), 0);
+  await first.getByRole("link", { name: "阅读全文" }).click();
+  const start = page.getByRole("button", { name: "播放视频", exact: true });
+  const clip = page.locator(".article-clip video");
+  await start.click();
+  await page.waitForFunction(() => document.querySelector(".article-clip video")?.currentTime > 0.1);
+  assert.equal(await page.locator(".article-waiting").count(), 0);
+  assert.equal(await clip.evaluate((element) => element.controls), true);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await context.close();
 });
 
@@ -125,6 +212,7 @@ test("能直接播的：浏览器跟着跳转直接向源站取，后台不经�
   await video.waitFor();
   await page.waitForFunction(() => (document.querySelector(".detail video")?.currentTime ?? 0) > 0.3);
   assert.match(await video.evaluate((element) => element.currentSrc), /\/media\/play\/\d+/, "播放元素指向后台的跳转入口");
+  await checkBoost(page, video, video);
   const fetched = fromBrowser("/open/video.webm");
   assert.ok(fetched.some((entry) => entry.bytes > 0), "视频字节是浏览器直接向源站取的");
   assert.ok(fetched.every((entry) => entry.referer === null), "取视频时不带来路");
@@ -149,6 +237,32 @@ test("分集：换一集会重新取这一集的地址", skip, async () => {
   await context.close();
 });
 
+test("同分辨率的备用线路也会逐条尝试", skip, async () => {
+  const { page, context } = await visit();
+  const id = await idOf(page, "T-08");
+  await openItem(page, id);
+  await page.waitForFunction(() => document.querySelector(".detail video")?.currentTime > 0.2);
+  const url = new URL(await page.locator(".detail video").evaluate(v => v.currentSrc));
+  assert.equal(url.pathname, "/media/play/" + id);
+  assert.equal(url.searchParams.get("line"), "1");
+  await context.close();
+});
+
+test("刷流切换时只保留当前源站播放器", skip, async () => {
+  const { page, context } = await visitCategory("jav");
+  await page.getByRole("button", { name: "沉浸" }).click();
+  const player = page.locator(".slide iframe.stage-frame");
+  await player.waitFor();
+  const original = await player.getAttribute("src");
+  await page.locator(".slide.is-embedded:has(iframe)").getByRole("button", { name: "下一条" }).click();
+  await page.waitForFunction(src => {
+    const frames = document.querySelectorAll(".slide iframe");
+    return frames.length === 1 && frames[0].src !== src;
+  }, original);
+  assert.equal(await page.locator(".slide .slide-surface,.slide .slide-progress").count(), 0);
+  await context.close();
+});
+
 test("不能直接播的：嵌入源站自己的播放器", skip, async () => {
   const { page, context } = await visit();
   await openItem(page, await idOf(page, "J-02"));
@@ -159,6 +273,21 @@ test("不能直接播的：嵌入源站自己的播放器", skip, async () => {
   const sandbox = await frame.getAttribute("sandbox");
   assert.ok(!sandbox.includes("allow-top-navigation") && !sandbox.includes("allow-popups"), "嵌入页不能把本页带走，也不能弹窗");
   assert.equal(await page.locator(".detail video").count(), 0, "这种情况下我们自己不放视频");
+  await context.close();
+});
+
+test("标记去源站的格子直接跳转", skip, async () => {
+  const { page, context } = await visit();
+  await page.getByRole("button", { name: "视频", exact: true }).click();
+  const original = page.url();
+  await context.route(stack.origin.url + "/watch/**", (route) => route.fulfill({ body: "Demo" }));
+  const popup = page.waitForEvent("popup");
+  await page.locator(".tile-link:has(.badge-way)").first().click();
+  const tab = await popup;
+  await tab.waitForURL(stack.origin.url + "/watch/**");
+  assert.ok(await tab.evaluate(() => !window.opener && !document.referrer));
+  assert.equal(page.url(), original);
+  assert.ok(await page.locator(".tile").first().isVisible());
   await context.close();
 });
 
@@ -191,10 +320,53 @@ test("漫画：图片由浏览器直接向源站取，不带来路", skip, async
   await context.close();
 });
 
+test("缩略图打开大图，左右切换后回到原位置", skip, async () => {
+  const { page, context } = await visit(PHONE);
+  await page.getByRole("button", { name: "图片", exact: true }).click();
+  await page.locator('.tile[data-kind="comic"] .tile-link').first().click();
+  const thumbs = page.locator(".reader-thumb");
+  await thumbs.first().waitFor();
+  assert.equal(await thumbs.count(), 8);
+  // 在同一帧读取位置，详情入场动画期间也能验证网格对齐。
+  const positions = await thumbs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().y));
+  assert.equal(positions[0], positions[1]);
+  assert.ok(positions[3] > positions[0]);
+  await thumbs.nth(2).tap();
+  const box = page.locator("dialog.lightbox");
+  await box.getByRole("button", { name: "下一张" }).tap();
+  await box.getByText("4 / 8").waitFor();
+  await box.getByRole("button", { name: "上一张" }).tap();
+  await box.getByText("3 / 8").waitFor();
+  await box.locator("img").tap();
+  await box.waitFor({ state: "detached" });
+  await thumbs.nth(2).tap();
+  await box.waitFor({ state: "visible" });
+  await page.keyboard.press("ArrowLeft");
+  await box.getByText("2 / 8").waitFor();
+  await page.keyboard.press("Escape");
+  await box.waitFor({ state: "detached" });
+  assert.ok(await thumbs.nth(2).isVisible());
+  await context.close();
+});
+
+test("桌面刷流占满内容区，小说可以预览并打开", skip, async () => {
+  const { page, context } = await visit();
+  await page.getByRole("button", { name: "视频", exact: true }).click();
+  await page.getByRole("button", { name: "沉浸" }).click();
+  const video = page.locator(".slide-video");
+  await video.waitFor();
+  assert.equal((await video.boundingBox()).width, (await page.locator(".swipe").boundingBox()).width);
+  await page.getByRole("button", { name: "小说", exact: true }).click();
+  await page.locator(".slide-excerpt p:not(:empty)").first().waitFor();
+  await page.locator(".slide-excerpt").first().click();
+  await page.locator(".text-reader").waitFor();
+  await context.close();
+});
+
 test("小说：没有封面就显示文字封面，正文由后台给，能翻章", skip, async () => {
   const { page, context } = await visit();
   await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "小说" }).click();
-  await onlyCategory(page, "小说");
+  await onlyCategory(page, "novel");
   // 首页上露过面的也要在分类里出现：新的给完了，会接着给看过的。
   await page.waitForFunction(() => document.querySelectorAll(".tile").length === 3);
   assert.equal(await page.locator(".tile-cover-text").count(), 3);
@@ -215,10 +387,9 @@ test("小说：没有封面就显示文字封面，正文由后台给，能翻�
 });
 
 test("封面有防盗链的源：格子里用的是后台存的小图，浏览器不去碰源站的封面", skip, async () => {
-  const { page, context } = await visit();
+  const { page, context } = await visitCategory("recording");
   stack.origin.log.length = 0;
-  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "录播" }).click();
-  await onlyCategory(page, "录播");
+  await onlyCategory(page, "recording");
   await page.waitForFunction(() => document.querySelectorAll(".tile img").length === 4);
   await page.waitForFunction(() => [...document.querySelectorAll(".tile img")].every((image) => image.naturalWidth > 0));
   const covers = await page.locator(".tile img").evaluateAll((images) => images.map((image) => [new URL(image.src).pathname, image.naturalWidth]));
@@ -233,13 +404,12 @@ test("封面有防盗链的源：格子里用的是后台存的小图，浏览�
 });
 
 test("没有封面的视频：浏览器自己取正片开头当封面，后台只给跳转", skip, async () => {
-  const { page, context } = await visit();
+  const { page, context } = await visitCategory("shortvideo");
   const plays = [];
   page.on("response", (response) => {
     if (new URL(response.url()).pathname.startsWith("/media/play/")) plays.push(response.status());
   });
-  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "短视频" }).click();
-  await onlyCategory(page, "短视频");
+  await onlyCategory(page, "shortvideo");
   const bare = page.locator(".tile", { hasText: "竖屏短片 S-10" });
   await bare.scrollIntoViewIfNeeded();
   await bare.locator('.tile-frame[data-stage="still"]').waitFor();
@@ -255,11 +425,23 @@ test("没有封面的视频：浏览器自己取正片开头当封面，后台�
 test("搜索：按标签找，点标签也能搜", skip, async () => {
   const { page, context } = await visit();
   await page.getByRole("link", { name: "搜索" }).click();
+  await page.getByRole("searchbox", { name: "搜索" }).waitFor();
+  const tabs = page.locator(".view:not(.is-hidden)").getByRole("navigation", { name: "分类" });
+  await tabs.getByRole("button", { name: "图片", exact: true }).click();
+  await page.locator(".view:not(.is-hidden)").getByRole("link", { name: "眼镜" }).waitFor();
+  await tabs.getByRole("button", { name: "综合", exact: true }).click();
   await page.getByRole("searchbox", { name: "搜索" }).fill("眼镜");
   await page.keyboard.press("Enter");
   await page.locator(".view:not(.is-hidden) .tile").first().waitFor();
   const tags = await page.locator(".view:not(.is-hidden) .tile-tag").allTextContents();
   assert.ok(tags.length > 0 && tags.every((text) => text.includes("眼镜")));
+  for (const [tab, kind] of [["图片", "图片"], ["视频", "视频"]]) {
+    await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: tab, exact: true }).click();
+    await page.waitForFunction((name) => {
+      const badges = [...document.querySelectorAll(".view:not(.is-hidden) .tile .badge-kind")];
+      return badges.length && badges.every((badge) => badge.querySelector(".kind-icon")?.getAttribute("aria-label") === name);
+    }, kind);
+  }
   await page.getByRole("button", { name: "清空" }).click();
   await page.locator(".view:not(.is-hidden)").getByRole("link", { name: "制服" }).click();
   await page.waitForFunction(() => location.hash.includes(encodeURIComponent("制服")));
@@ -309,13 +491,97 @@ test("不感兴趣：这条从列表里拿掉，之后也不再给", skip, async
   await context.close();
 });
 
+async function checkBoost(page, surface, video) {
+  const box = await surface.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.locator(".speed-hint").waitFor({ timeout: 3000 });
+  assert.equal(await video.evaluate((v) => v.playbackRate), 2);
+  await page.mouse.up();
+  assert.deepEqual(await video.evaluate((v) => [v.playbackRate, v.paused]), [1, false]);
+}
+
+test("另一个浏览器从卡片直接得到已保存的张数", skip, async () => {
+  for (const first of [true, false]) {
+    const { page, context } = await visit(PHONE);
+    const lookups = [];
+    page.on("request", request => {
+      if (request.url().includes("/pages?")) lookups.push(request.url());
+    });
+    await page.getByRole("button", { name: "图片", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".tile .badge-kind .badge-sep").length === 6 &&
+      [...document.querySelectorAll(".tile .badge-kind .badge-sep")].every(el => el.textContent === "8P"));
+    if (!first) assert.equal(lookups.length, 0);
+    await context.close();
+  }
+});
+
+test("图集显示页数，沉浸模式自动翻页，可以跳转和暂停", skip, async () => {
+  const { page, context } = await visit(PHONE);
+  await page.getByRole("button", { name: "图片", exact: true }).click();
+  await page.locator(".badge-sep", { hasText: "8P" }).first().waitFor();
+  await page.getByRole("button", { name: "沉浸" }).click();
+  await page.getByText("1/8", { exact: true }).waitFor();
+  await page.getByText("2/8", { exact: true }).waitFor({ timeout: 6000 });
+  await page.getByRole("button", { name: "第 5 张" }).click();
+  await page.getByText("5/8", { exact: true }).waitFor();
+  await page.locator(".slide:has(.album-progress) .slide-surface").tap();
+  const slide = page.locator(".slide:has(.album-progress)");
+  await slide.getByRole("button", { name: "继续自动翻页" }).waitFor();
+  assert.equal(await slide.locator(".slide-play").count(), 0);
+  await slide.getByRole("button", { name: "下一张" }).tap();
+  await slide.getByText("6/8", { exact: true }).waitFor();
+  await slide.getByRole("button", { name: "上一张" }).tap();
+  await slide.getByText("5/8", { exact: true }).waitFor();
+  await slide.getByRole("button", { name: "继续自动翻页" }).tap();
+  await page.mouse.move(180, 320);
+  await page.mouse.down();
+  await slide.locator(".speed-hint").waitFor({ timeout: 1200 });
+  await slide.getByText("6/8", { exact: true }).waitFor({ timeout: 1900 });
+  await page.mouse.up();
+  await slide.locator(".speed-hint").waitFor({ state: "detached" });
+  assert.equal(await slide.locator(".image-arrow").count(), 0);
+  await context.close();
+});
+
+test("浏览器拦截有声播放后自动静音重试", skip, async () => {
+  const { page, context } = await visit(DESKTOP, { adult: true, onboarded: true, muted: false });
+  await page.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (!this.muted) {
+        this.dataset.blocked = "true";
+        return Promise.reject(new DOMException("Muted only", "NotAllowedError"));
+      }
+      return play.call(this);
+    };
+  });
+  await page.getByRole("button", { name: "视频", exact: true }).click();
+  await page.getByRole("button", { name: "沉浸" }).click();
+  await page.waitForFunction(() => {
+    const video = document.querySelector(".slide video[data-blocked]");
+    return video?.muted && video.currentTime > 0.15;
+  });
+  await context.close();
+});
+
 test("沉浸模式：一次只放一条，上下切换", skip, async () => {
   const { page, context } = await visit(PHONE);
   await page.locator(".tile").first().waitFor();
+  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "视频", exact: true }).click();
   await page.getByRole("button", { name: "沉浸" }).click();
   await page.locator(".slide video").waitFor();
   await page.waitForFunction(() => (document.querySelector(".slide video")?.currentTime ?? 0) > 0.2);
   assert.equal(await page.locator(".slide video").evaluate((video) => video.muted), true, "默认静音，才能自动播放");
+  await checkBoost(page, page.locator(".slide:has(video) .slide-surface"), page.locator(".slide video"));
+  const slider = page.locator(".slide-progress");
+  const bounds = await slider.boundingBox();
+  await page.mouse.move(bounds.x + 10, bounds.y + 18);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width * 0.7, bounds.y + 18, { steps: 6 });
+  await page.mouse.up();
+  assert.ok(await slider.evaluate((input) => input.valueAsNumber > 0.6));
+  assert.ok(await page.locator(".slide video").evaluate((v) => v.currentTime / v.duration > 0.6));
   const first = await page.locator(".slide:has(video) h2").textContent();
   await page.locator(".swipe").evaluate((element) => element.scrollBy(0, element.clientHeight));
   await page.waitForFunction((before) => {
@@ -323,15 +589,14 @@ test("沉浸模式：一次只放一条，上下切换", skip, async () => {
     return now && now !== before;
   }, first);
   assert.equal(await page.locator(".slide video").count(), 1, "只有当前这条有播放元素");
-  // 沉浸模式里全是能直接播的视频。
+  // 视频分页只包含可直接播放的内容。
   assert.equal(await page.locator(".slide .badge-way").count(), 0);
   await context.close();
 });
 
 test("悬停预览：鼠标停在能直接播的视频上才播，移开就停", skip, async () => {
-  const { page, context } = await visit();
-  await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "成人视频" }).click();
-  await page.waitForFunction(() => document.querySelector(".tile-category")?.textContent === "成人视频");
+  const { page, context } = await visitCategory("adult");
+  await onlyCategory(page, "adult");
   assert.equal(await page.locator(".tile video.tile-preview").count(), 0, "不悬停时格子里没有预览");
   await page.locator(".tile .tile-cover").first().hover();
   await page.locator(".tile video.tile-preview.is-playing").waitFor();
@@ -372,8 +637,8 @@ test("设置：只看能在这里看的、排除分类、推荐强度、主题",
   await page.locator(".tile").first().waitFor();
   await page.waitForTimeout(300);
   assert.equal(await page.locator(".view:not(.is-hidden) .badge-way").count(), 0, "不再有“去源站看”的格子");
-  const categories = await page.locator(".view:not(.is-hidden) .tile-category").allTextContents();
-  assert.ok(categories.length > 0 && !categories.includes("同人"));
+  const categories = await page.locator(".view:not(.is-hidden) .tile").evaluateAll(tiles => tiles.map(tile => tile.dataset.category));
+  assert.ok(categories.length > 0 && !categories.includes("doujin"));
   await context.close();
 });
 
@@ -387,6 +652,7 @@ test("画像只在本机：看过的会改变随请求带上的画像，无痕�
   await page.getByRole("button", { name: "换一批" }).click();
   const profile = (await request).postDataJSON().profile;
   assert.ok(profile.categories.shortvideo.a >= 1, "打开过的分类记了一次喜欢");
+  assert.equal(profile.tags["角色扮演"], 0.5, "标题同义词归入统一兴趣");
   // 无痕：再打开别的，画像不变，也不上报。
   await page.getByRole("link", { name: "设置" }).click();
   await page.locator(".view:not(.is-hidden)").getByRole("switch", { name: /无痕浏览/ }).check();

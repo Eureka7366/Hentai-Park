@@ -21,6 +21,7 @@ use super::{
     visible_item, ApiError,
 };
 use crate::{
+    article::{self, Block},
     model::Way,
     open::{self, OpenError},
     play::{self, PlayError},
@@ -29,7 +30,8 @@ use crate::{
     thumbs,
 };
 
-const MAX_EPISODE_CHARS: usize = 200;
+use crate::open::MAX_EPISODE_CHARS;
+const MAX_READING_CHAPTER_CHARS: usize = 200;
 
 #[derive(Debug, Deserialize)]
 pub struct OpenParams {
@@ -60,6 +62,35 @@ pub async fn open_item(
         visible.cover_direct,
     );
 
+    if item.media_kind == "article" {
+        let article = article::fetch(&state, item).await.map_err(article_error)?;
+        let blocks: Vec<Value> = article
+            .blocks
+            .into_iter()
+            .map(|block| match block {
+                Block::Text(text) => json!({"type":"text","text":text}),
+                Block::Image(url) => json!({"type":"image","url":url}),
+                Block::Video {
+                    id: episode,
+                    preview,
+                } => json!({
+                    "type":"video",
+                    "play_url":format!("/media/play/{id}?episode={}", percent_encode(&episode)),
+                    "report_url":format!("/media/check/{id}?episode={}", percent_encode(&episode)),
+                    "preview":preview,
+                }),
+            })
+            .collect();
+        if !article.title.is_empty() {
+            body["title"] = json!(article.title);
+        }
+        body["description"] = json!("");
+        body["episodes"] = json!([]);
+        body["source_url"] = json!(article.page_url);
+        body["watch"] = json!({"way":"direct","blocks":blocks,"truncated":article.truncated});
+        return Ok(Json(body));
+    }
+
     // 详情取不到不挡路：照样能播，只是没有简介、选集和源站链接。
     let detail = match open::detail(&state, item).await {
         Ok(detail) => Some(detail),
@@ -72,7 +103,10 @@ pub async fn open_item(
     let source_url = detail
         .as_ref()
         .map(|detail| detail.page_url.as_str())
-        .filter(|url| !url.is_empty());
+        .filter(|url| !url.is_empty())
+        .or(Some(item.landing_url.as_str()))
+        .and_then(|url| state.url_policy.check(url))
+        .map(String::from);
     body["description"] = json!(detail
         .as_ref()
         .map(|detail| detail.description.as_str())
@@ -88,6 +122,54 @@ pub async fn open_item(
     } else {
         format!("?episode={}", percent_encode(episode))
     };
+    // 只有用户选择播放器时才载入第三方页面。未通过验证的作品页仅作手动备选。
+    let mut primary_frame = None;
+    let mut frames = Vec::new();
+    if !item.frame_blocked && matches!(item.media_kind.as_str(), "video" | "voice") {
+        if episode.is_empty() {
+            frames.extend(visible.verified_embed.clone());
+        }
+        // 只用实际目录里的分集生成播放器地址，不能把请求参数当成 URL。
+        let frame_episode = detail
+            .as_ref()
+            .and_then(|d| {
+                d.chapters
+                    .0
+                    .iter()
+                    .find(|c| episode.is_empty() || episode == c.id)
+            })
+            .map(|c| c.id.as_str())
+            .unwrap_or_default();
+        if visible.embed_template.as_deref() == Some("{page}") {
+            if frames.is_empty() {
+                frames.extend(source_url.clone());
+            }
+            // 源站整页已有自己的目录，站内选集不会改变该页面。
+            if visible.way == Way::Embed {
+                body["episodes"] = json!([]);
+            }
+        } else if visible.way != Way::Direct || visible.embed_template.is_some() {
+            if let Some(url) = open::embed_url(
+                &state,
+                item,
+                visible.embed_template.as_deref(),
+                frame_episode,
+            )
+            .await
+            {
+                if !frames.contains(&url) {
+                    frames.push(url);
+                }
+            }
+        }
+        primary_frame = frames.first().cloned();
+        if let Some(url) = &source_url {
+            if !frames.contains(url) {
+                frames.push(url.clone());
+            }
+        }
+        body["frames"] = json!(frames);
+    }
     body["watch"] = match (visible.way, item.media_kind.as_str()) {
         (Way::Direct, "video" | "voice") => {
             match play::resolve(&state, item, episode).await {
@@ -101,6 +183,14 @@ pub async fn open_item(
                         .collect();
                     qualities.sort_unstable_by(|a, b| b.cmp(a));
                     qualities.dedup();
+                    let sep = if episode_query.is_empty() { '?' } else { '&' };
+                    body["alternatives"] =
+                        json!(resolved.lines.iter().enumerate()
+                        .filter(|(_, other)| line.is_none_or(|primary| primary.url != other.url))
+                        .take(8).map(|(index, other)| json!({
+                            "url":format!("/media/play/{}{episode_query}{sep}line={index}",item.id),
+                            "format":other.format, "quality":other.quality
+                        })).collect::<Vec<_>>());
                     json!({
                         "way": "direct",
                         "play_url": format!("/media/play/{}{episode_query}", item.id),
@@ -136,7 +226,7 @@ pub async fn open_item(
             "pages_url": format!("/api/v1/items/{}/pages", item.id),
         }),
         (Way::Embed, _) => {
-            match open::embed_url(&state, item, visible.embed_template.as_deref(), episode).await {
+            match primary_frame {
                 Some(url) => json!({"way": "embed", "url": url}),
                 // 这次拿不到嵌入页，就退到去源站看。
                 None => json!({"way": "external", "url": source_url}),
@@ -147,8 +237,18 @@ pub async fn open_item(
     Ok(Json(body))
 }
 
+pub(super) fn article_error(error: OpenError) -> ApiError {
+    match error {
+        OpenError::Blocked => ApiError::not_found(),
+        OpenError::Database(error) => error.into(),
+        _ => ApiError::upstream("article_unavailable", "暂时无法读取源站文章"),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PagesParams {
+    #[serde(default)]
+    count_only: bool,
     client: Option<String>,
     /// 第几话的编号，不带就是第一话。
     chapter: Option<String>,
@@ -164,7 +264,7 @@ pub async fn pages(
 ) -> Result<Json<Value>, ApiError> {
     let class = client_class(params.client.as_deref(), &headers)?;
     let chapter = params.chapter.as_deref().unwrap_or_default();
-    if chapter.chars().count() > MAX_EPISODE_CHARS {
+    if chapter.chars().count() > MAX_READING_CHAPTER_CHARS {
         return Err(ApiError::bad_request("chapter 太长"));
     }
     let visible = visible_item(&state, id, class).await?;
@@ -177,11 +277,25 @@ pub async fn pages(
             "这类浏览器上不能直接显示这个源的图片",
         ));
     }
-    match open::pages(&state, &visible.item, chapter).await {
-        Ok(pages) => Ok(Json(json!({
-            "chapter": pages.chapter,
-            "pages": pages.pages,
-        }))),
+    if params.count_only && !chapter.is_empty() {
+        return Err(ApiError::bad_request("查作品张数时不能指定章节"));
+    }
+    let result = if params.count_only {
+        open::page_count(&state, &visible.item)
+            .await
+            .map(|count| json!({"page_count": count}))
+    } else {
+        open::pages(&state, &visible.item, chapter)
+            .await
+            .map(|pages| {
+                json!({
+                    "chapter": pages.chapter,
+                    "pages": pages.pages,
+                })
+            })
+    };
+    match result {
+        Ok(data) => Ok(Json(data)),
         Err(OpenError::Database(error)) => Err(error.into()),
         Err(OpenError::Unsupported) => Err(ApiError::conflict(
             "not_displayable",
@@ -212,7 +326,7 @@ pub async fn text(
 ) -> Result<Json<Value>, ApiError> {
     let class = client_class(params.client.as_deref(), &headers)?;
     let chapter = params.chapter.as_deref().unwrap_or_default();
-    if chapter.chars().count() > MAX_EPISODE_CHARS {
+    if chapter.chars().count() > MAX_READING_CHAPTER_CHARS {
         return Err(ApiError::bad_request("chapter 太长"));
     }
     let visible = visible_item(&state, id, class).await?;

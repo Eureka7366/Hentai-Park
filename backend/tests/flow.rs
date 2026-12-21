@@ -145,7 +145,7 @@ async fn new_sources_are_closed_by_default() {
     }
     assert_eq!(by_key("demo-video")["eligibility"], "ok");
     assert_eq!(by_key("demo-members")["eligibility"], "account_required");
-    assert_eq!(by_key("demo-gossip")["eligibility"], "category_excluded");
+    assert_eq!(by_key("demo-gossip")["eligibility"], "article_required");
 
     // 抓取只收文字和封面地址；命中内容底线的条目不入库。
     let outcome = crawl(&app, "demo-video").await;
@@ -568,6 +568,12 @@ async fn admission_opens_exactly_what_was_verified() {
     assert_eq!(jav["items"], json!([]));
     assert_eq!(
         app.get("/api/v1/feed?client=desktop&category=feed")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.get("/api/v1/feed?client=desktop&category=live")
             .await
             .status,
         StatusCode::BAD_REQUEST,
@@ -1019,7 +1025,7 @@ async fn plugin_updates_need_a_retest_and_removed_plugins_are_suspended() {
     let mut moved = app.state.host.sources().unwrap();
     for source in &mut moved {
         if source.key == "demo-comic" {
-            source.category = "feed".to_owned();
+            source.category = "live".to_owned();
         }
     }
     let report = store::sources::sync(&app.state.db, &moved).await.unwrap();

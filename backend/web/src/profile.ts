@@ -118,6 +118,11 @@ function settle(): void {
   }
 }
 
+// 保留原标签优先级；标题只补充缺失的兴趣词，不重复学习。
+function nudgeItem(tile: Tile, amount: number): void {
+  nudgeTags([...new Set([...tile.tags, ...(tile.title_tags ?? [])])], amount);
+}
+
 function nudgeTags(tags: string[], amount: number): void {
   for (const tag of tags.slice(0, 12)) {
     const value = (state.tags[tag] ?? 0) + amount;
@@ -182,7 +187,7 @@ export function recordOpen(tile: Tile): void {
     skin.a += 1;
     skin.f += 1;
   }
-  nudgeTags(tile.tags, 0.5);
+  nudgeItem(tile, 0.5);
   save();
 }
 
@@ -191,7 +196,7 @@ export function recordEngaged(tile: Tile): void {
   if (!recording()) return;
   settle();
   counter(state.categories, tile.category).a += 0.5;
-  nudgeTags(tile.tags, 0.3);
+  nudgeItem(tile, 0.3);
   save();
 }
 
@@ -200,7 +205,7 @@ export function recordFavourite(tile: Tile, on: boolean): void {
   settle();
   const category = counter(state.categories, tile.category);
   category.a = Math.max(0, category.a + (on ? 2 : -2));
-  nudgeTags(tile.tags, on ? 1 : -1);
+  nudgeItem(tile, on ? 1 : -1);
   save();
 }
 
@@ -212,7 +217,7 @@ export function recordDislike(tile: Tile): void {
   counter(state.categories, tile.category).b += 0.5;
   if (tile.region) counter(state.regions, tile.region).b += 0.5;
   if (tile.skin) counter(state.skins, tile.skin).b += 0.5;
-  nudgeTags(tile.tags, -1);
+  nudgeItem(tile, -1);
   save();
 }
 

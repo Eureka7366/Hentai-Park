@@ -228,6 +228,21 @@ impl TagBook {
         self.aliases.get(&clean(text)).cloned()
     }
 
+    /// 来源没给标签时，也用同义词匹配标题，避免过短的英文缩写误命中。
+    pub fn query_aliases(&self, text: &str) -> impl Iterator<Item = &str> {
+        let canonical = self.canonical_query(text);
+        self.aliases.iter().filter_map(move |(alias, tag)| {
+            (Some(tag) == canonical.as_ref() && alias.len() >= 3).then_some(alias.as_str())
+        })
+    }
+
+    /// 只从受控别名表提取搜索提示，与查询时匹配标题的词保持一致。
+    pub fn title_suggestions<'a>(&'a self, title: &'a str) -> impl Iterator<Item = &'a str> {
+        self.aliases.iter().filter_map(move |(alias, tag)| {
+            (alias.len() >= 3 && title.contains(alias)).then_some(tag.as_str())
+        })
+    }
+
     /// 按规则认地域和肤色。认不出的留空。
     pub fn facets(&self, category: &str, title: &str, raw: &[String], tags: &[String]) -> Facets {
         let real = REAL_CATEGORIES.contains(&category);

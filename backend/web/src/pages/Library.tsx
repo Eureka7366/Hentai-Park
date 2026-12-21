@@ -38,7 +38,7 @@ export function Library({ route, active }: { route: Route; active: boolean }) {
       },
     );
     return () => controller.abort();
-  }, [key, active, attempt]);
+  }, [tab, key, active, attempt]);
 
   const missing = tiles ? ids.length - tiles.length : 0;
   return (

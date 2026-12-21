@@ -22,6 +22,7 @@ export interface Route {
   /** 打开着的作品。 */
   item: number | null;
   query: string;
+  category: string | null;
 }
 
 function parse(hash: string): Route {
@@ -29,12 +30,14 @@ function parse(hash: string): Route {
   const params = new URLSearchParams(queryText);
   const [head, value] = path.split("/");
   const base = params.get("from");
+  const selected = params.get("category") ?? "";
+  const category = ["video", "comic", "voice", "novel", "feed"].includes(selected) ? selected : null;
   const tab = (name: string | null | undefined): Route["tab"] =>
     name === "search" || name === "library" || name === "settings" ? name : "home";
   if (head === "item" && value && /^\d{1,15}$/.test(value)) {
-    return { tab: tab(base), item: Number(value), query: params.get("q") ?? "" };
+    return { tab: tab(base), item: Number(value), query: params.get("q") ?? "", category };
   }
-  return { tab: tab(head), item: null, query: params.get("q") ?? "" };
+  return { tab: tab(head), item: null, query: params.get("q") ?? "", category };
 }
 
 /** 用地址栏的 # 部分做路由：浏览器的后退、前进和刷新都照常工作。 */
@@ -52,19 +55,23 @@ export function itemHref(id: number, route: Route): string {
   const params = new URLSearchParams();
   if (route.tab !== "home") params.set("from", route.tab);
   if (route.query) params.set("q", route.query);
+  if (route.category) params.set("category", route.category);
   const query = params.toString();
   return `#/item/${id}${query ? `?${query}` : ""}`;
 }
 
-export function tabHref(tab: Route["tab"], query = ""): string {
+export function tabHref(tab: Route["tab"], query = "", category: string | null = null): string {
   const base = tab === "home" ? "#/" : `#/${tab}`;
-  return query ? `${base}?q=${encodeURIComponent(query)}` : base;
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  if (category) params.set("category", category);
+  return params.size ? `${base}?${params}` : base;
 }
 
 /** 关掉作品详情：能后退就后退（保住列表的位置），否则回到所在的页。 */
 export function closeItem(route: Route): void {
   if (history.length > 1 && sessionStorage.getItem("park.internal") === "1") history.back();
-  else location.hash = tabHref(route.tab, route.query);
+  else location.hash = tabHref(route.tab, route.query, route.category);
 }
 
 /** 记下“这次访问是从站内点进来的”，后退才不会退到外面去。 */

@@ -61,7 +61,10 @@ export function webFixture(origin) {
   const short = works(origin, "s", 10, [180, 320], () => ({ titlePrefix: "竖屏短片" }));
   // 最后一条没有封面：格子里由浏览器自己取正片开头当封面。
   short[short.length - 1].cover = "";
-  const jav = works(origin, "j", 6, [320, 216], () => ({ titlePrefix: "嵌入播放" }));
+  // 只在标题中给出同义词，验证无标签作品的兴趣学习。
+  short[1].title += " Cosplay";
+  short[1].tags = [];
+  const jav = works(origin, "j", 6, [320, 216], () => ({ titlePrefix: "嵌入播放", fields: {duration: undefined} }));
   const anime = works(origin, "a", 5, [320, 180], () => ({ titlePrefix: "只能去源站" }));
   const comic = works(origin, "c", 6, [210, 300], () => ({ titlePrefix: "演示本子", fields: { duration: undefined } }));
   const pages = (seed) =>
@@ -78,6 +81,10 @@ export function webFixture(origin) {
   const novel = ["长夜演示", "雨季演示", "短篇演示"].map((title, index) => ({ id: `n${index + 1}`, title, cover: "", tags: [TAGS[index]] }));
   const paragraphs = (label) => Array.from({ length: 12 }, (_, index) => `${label}的第 ${index + 1} 段。这是演示用的文字，没有实际内容。`);
 
+  const stories = works(origin, "story", 2, [640, 400], () => ({ titlePrefix: "音乐节黑场" })).map((item) => ({
+    ...item, cover: "", tags: ["音乐节", "乐队"], subtitle: "演出前的幕后故事",
+  }));
+
   return {
     sources: [
       {
@@ -89,7 +96,11 @@ export function webFixture(origin) {
           ...byId(tube, detail),
           t1: { ...detail(tube[0]), chapters: [{ id: "e1", title: "上集" }, { id: "e2", title: "下集" }] },
         },
-        videos: byId(tube, open),
+        videos: {
+          ...byId(tube, open),
+          // 第一路返回网页，第二路同分辨率的文件可播。
+          t8: [{ url: `${origin}/watch/t8`, quality: 360, format: "webm", preferred: true }, ...open(tube[7])],
+        },
       },
       {
         key: "web-short", name: "界面演示·短视频", type: "video", category: "shortvideo",
@@ -129,6 +140,21 @@ export function webFixture(origin) {
         items: guarded,
         details: byId(guarded, detail),
         videos: byId(guarded, open),
+      },
+      {
+        key: "web-article", name: "测试图文源", type: "article", category: "feed",
+        feeds: ["latest"],
+        items: stories,
+        details: byId(stories, (item) => ({
+          ...detail(item),
+          blocks: [
+            { type: "text", text: "演出开始前的一段文字。" },
+            { type: "image", url: pages(1)[0].url },
+            { type: "video", id: "clip" },
+            { type: "image", url: pages(1)[1].url },
+          ],
+        })),
+        videos: byId(stories, open),
       },
       {
         key: "web-novel", name: "界面演示·小说", type: "novel", category: "novel",
@@ -174,7 +200,7 @@ export async function startStack({ listen = "127.0.0.1:0", log = () => {} } = {}
       await call("POST", `/api/v1/admin/sources/${source.key}/crawl`);
       const run = await call("POST", `/api/v1/admin/sources/${source.key}/probe-runs`, { items: 2, note: "界面测试" });
       // 没有封面的小说源没有要浏览器测的东西：正文由后台发，发起检查时后台已经确认取得到。
-      const browserWork = source.type !== "novel" || source.items.some((item) => item.cover);
+      const browserWork = !["novel", "article"].includes(source.type) || source.items.some((item) => item.cover);
       if (browserWork) await runProbe({ page: `${demo.url}${run.page_path}`, clientClass: "desktop" });
       await call("POST", `/api/v1/admin/probe-runs/${run.id}/evaluate`);
       await call("POST", `/api/v1/admin/sources/${source.key}/status`, { status: "admitted" });

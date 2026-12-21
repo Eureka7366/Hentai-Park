@@ -1,83 +1,102 @@
-// 把一条播放入口接到 <video> 上。
-//
-// 地址永远是后台的跳转入口（/media/play/…）：浏览器跟着跳转，直接向源站取内容。
-// 分片视频（HLS）在 Safari 和多数手机浏览器上原生能播；其余浏览器按需加载 HLS 库，
-// 由它在浏览器里向源站取清单和分片。
-
+// 媒体入口只返回重定向。清单、分片和文件都由用户浏览器自行读取。
 export type Detach = () => void;
+export interface Attached { detach: Detach }
+export interface Route { url: string; format: "file" | "hls" | null }
+type Alternatives = () => Promise<Route[]>;
 
-export interface Attached {
-  detach: Detach;
-}
-
-function nativeHls(video: HTMLVideoElement): boolean {
-  return video.canPlayType("application/vnd.apple.mpegurl") !== "";
-}
-
-async function attachHls(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<Detach> {
-  const { default: Hls } = await import("hls.js");
-  if (!Hls.isSupported()) {
-    onFatal();
-    return () => undefined;
-  }
-  const hls = new Hls({ maxBufferLength: 20, backBufferLength: 30 });
-  hls.on(Hls.Events.ERROR, (_event, data) => {
-    if (data.fatal) onFatal();
-  });
-  hls.loadSource(url);
-  hls.attachMedia(video);
-  return () => hls.destroy();
-}
-
-/**
- * 接上视频源。`format` 不知道时先按普通文件试，播不了再按分片视频试一次。
- * `onFatal` 在确实播不了时调用一次。
- */
+/** 原生播放、HLS 库和备用线路串行尝试。换页或切线路时销毁前一轮的全部监听。 */
 export function attach(
   video: HTMLVideoElement,
   url: string,
-  format: "file" | "hls" | null,
+  format: Route["format"],
   onFatal: () => void,
+  alternatives?: Alternatives,
 ): Attached {
-  let detached = false;
+  let generation = 0;
   let cleanup: Detach = () => undefined;
-  let failed = false;
-  const fail = () => {
-    if (!failed && !detached) {
-      failed = true;
-      onFatal();
+  let more = alternatives;
+  const queue: Route[] = [];
+  const tried = new Set<string>();
+  let position = 0;
+  let resume = video.autoplay;
+  let switching = false;
+  const stop = () => {
+    generation++;
+    cleanup();
+    cleanup = () => undefined;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  };
+  const next = async () => {
+    if (more) {
+      const load = more;
+      more = undefined;
+      const pending = generation;
+      const options = await load().catch(() => []);
+      if (generation !== pending) return;
+      queue.push(...options);
     }
+    const route = queue.shift();
+    if (route) begin(route, route.format === "hls" && !native);
+    else onFatal();
   };
-  const useLibrary = () => {
-    void attachHls(video, url, fail).then((detach) => {
-      if (detached) detach();
-      else cleanup = detach;
-    }, fail);
-  };
-  if (format === "hls" && !nativeHls(video)) {
-    useLibrary();
-  } else {
-    const onError = () => {
-      video.removeEventListener("error", onError);
-      // 不知道格式、原生又播不了：可能是分片视频。
-      if (format === null && !nativeHls(video) && !detached) {
-        video.removeAttribute("src");
-        useLibrary();
-      } else {
-        fail();
+  const native = !!video.canPlayType("application/vnd.apple.mpegurl");
+  function begin(route: Route, library: boolean) {
+    const key = String(library) + route.url;
+    if (tried.has(key)) return void next();
+    tried.add(key);
+    const current = ++generation;
+    let timer = 0;
+    let destroy: Detach = () => undefined;
+    const fail = () => {
+      if (current !== generation) return;
+      switching = true;
+      position = video.currentTime || position;
+      resume = resume || !video.paused;
+      stop();
+      if (!library && route.format !== "file") begin(route, true);
+      else void next();
+    };
+    const ready = () => {
+      window.clearTimeout(timer);
+      if (position > 0 && Number.isFinite(video.duration) && position < video.duration) {
+        video.currentTime = position;
+      }
+      if ((switching || video.autoplay) && resume && video.paused) {
+        void video.play().catch((error) => {
+          if (current !== generation || error.name !== "NotAllowedError" || video.muted) return;
+          video.muted = true;
+          void video.play().catch(() => undefined);
+        });
       }
     };
-    video.addEventListener("error", onError);
-    video.src = url;
-    cleanup = () => video.removeEventListener("error", onError);
+    const playing = () => { resume = true; };
+    video.addEventListener("canplay", ready, { once: true });
+    video.addEventListener("playing", playing);
+    video.addEventListener("error", fail);
+    if (alternatives && video.preload !== "metadata") timer = window.setTimeout(fail, 14500);
+    cleanup = () => {
+      window.clearTimeout(timer);
+      video.removeEventListener("canplay", ready);
+      video.removeEventListener("playing", playing);
+      video.removeEventListener("error", fail);
+      destroy();
+    };
+    if (!library) {
+      video.src = route.url;
+      return;
+    }
+    void import("hls.js").then(({ default: Hls }) => {
+      if (generation !== current) return;
+      if (!Hls.isSupported()) return fail();
+      const player = new Hls({ maxBufferLength: 20, backBufferLength: 30 });
+      destroy = () => player.destroy();
+      player.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) fail(); });
+      player.loadSource(route.url);
+      player.attachMedia(video);
+    }).catch(fail);
   }
-  return {
-    detach: () => {
-      detached = true;
-      cleanup();
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
-    },
-  };
+  begin({ url, format }, format === "hls" && !native);
+  return { detach: stop };
 }
