@@ -93,7 +93,7 @@ Park.register({
       "熟女": "ناضجات"
     }
   },
-  key: 'rouvideo', name: '肉视频', version: '0.0.3', minAppVersion: '0.9.2', type: 'video', category: 'adult', color: '#E85D75',
+  key: 'rouvideo', name: '肉视频', version: '0.0.5', minAppVersion: '0.9.2', type: 'video', category: 'adult', color: '#E85D75',
   description: '成人视频库，支持分类、搜索与原生 HLS 播放', homepage: 'https://rou.video', domains: ['rou.video'], language: 'zh',
   linkPatterns: ['rou\\.video/v/([a-z0-9]+)(?:[/?#]|$)'], idPattern: '^[a-z0-9]{10,40}$',
   imageNetwork: {mode: 'browser', origin: 'https://rou.video', domains: ['v.rn252.xyz']},
@@ -135,6 +135,31 @@ Park.register({
     for (const a of doc.querySelectorAll('main a[href]')) { const u = a.getAttribute('href') || ''; const m = /(?:[?&])page=(\d+)/.exec(u); if (m) totalPages = Math.max(totalPages, Number(m[1])); }
     return {page, totalPages, hasNext: totalPages > page};
   },
+  // 新版页面以路由数据替代卡片。只读取字符串字面量，不执行页面脚本。
+  routeData(doc) {
+    return [...doc.querySelectorAll('script[data-tsr-stream-part]')].map(node => node.textContent || '').join('\n');
+  },
+  routeList(doc, page, search = false) {
+    const raw = this.routeData(doc), items = [], seen = new Set();
+    const rows = search
+      ? [...raw.matchAll(/,id:"([a-z0-9]{10,40})",isEpisode:![01],likeCount:\d+,name:("(?:\\.|[^"\\])*"),/g)]
+      : [...raw.matchAll(/\{id:"([a-z0-9]{10,40})",vid:(?:null|"[^"]*"),name:("(?:\\.|[^"\\])*"),tags:/g)];
+    for (let i = 0; i < rows.length; i++) {
+      const [match, id, name] = rows[i];
+      const part = raw.slice(rows[i].index + match.length, Math.min(rows[i].index + match.length + 8192, rows[i+1]?.index ?? raw.length));
+      const image = /,coverImageUrl:("(?:\\.|[^"\\])*")/.exec(part);
+      if (!image || seen.has(id)) continue;
+      try {
+        const title = JSON.parse(name).trim(), cover = this.absolute(JSON.parse(image[1]));
+        if (!title || !cover) continue;
+        items.push({id, title, cover, coverAspect: 16 / 10, url: this.BASE + '/v/' + id});
+        seen.add(id);
+      } catch (_) { continue; }
+    }
+    if (!items.length && (!search || !raw)) throw Park.error('PARSE', '成人视频详情解析失败');
+    const totalPages = Number(/,totalPage:(\d+)/.exec(raw)?.[1]) || page;
+    return {items, page, totalPages, hasNext: page < totalPages};
+  },
   async feed(key, req = {}) {
     const page = this.page(req.page), options = req.options || {};
     let path;
@@ -143,7 +168,7 @@ Park.register({
     else if (key === 'category') { const tag = String(options.category || 'all'); if (!this.feeds[2].options[0].values.some(v => v.value === tag)) throw Park.error('CONFIG', '视频列表地址无效'); path = tag === 'all' ? '/v?page=' + page : '/t/' + encodeURIComponent(tag) + '?page=' + page; }
     else throw Park.error('CONFIG', '未知视频列表');
     const doc = await this.doc(path), main = doc.querySelector('main');
-    if (!main) throw Park.error('PARSE', '成人视频详情解析失败');
+    if (!main) return this.routeList(doc, page);
     if (key === 'recommend') for (const section of main.querySelectorAll('section')) { if (Park.html.text(section.querySelector('h2')) === 'AI短劇') section.remove(); }
     const items = this.cards(main);
     if (!items.length) throw Park.error('PARSE', '成人视频详情解析失败');
@@ -154,13 +179,13 @@ Park.register({
     if (!keyword) return {items: [], page, totalPages: 0, hasNext: false};
     const doc = await this.doc('/search', {q: keyword, page});
     const main = doc.querySelector('main');
-    if (!main) throw Park.error('PARSE', '成人视频详情解析失败');
+    if (!main) return this.routeList(doc, page, true);
     return {...this.pageInfo(doc, page), items: this.cards(main)};
   },
   jsonLd(doc) { for (const node of doc.querySelectorAll('script[type="application/ld+json"]')) { try { const v = JSON.parse(node.textContent || ''); if (v && (v['@type'] === 'VideoObject' || v.name)) return v; } catch (_) {} } return {}; },
   async detail(value) {
     const id = this.id(value), doc = await this.doc('/v/' + id), data = this.jsonLd(doc);
-    const title = String(data.name || Park.html.text(doc.querySelector('h1')) || '').trim(), cover = this.absolute((Array.isArray(data.thumbnailUrl) ? data.thumbnailUrl[0] : data.thumbnailUrl) || doc.querySelector('meta[property="og:image"]')?.getAttribute('content'));
+    const title = String(data.name || Park.html.text(doc.querySelector('h1')) || doc.querySelector('meta[property="og:title"]')?.getAttribute('content') || '').trim(), cover = this.absolute((Array.isArray(data.thumbnailUrl) ? data.thumbnailUrl[0] : data.thumbnailUrl) || doc.querySelector('meta[property="og:image"]')?.getAttribute('content'));
     if (!title || !cover) throw Park.error('PARSE', '成人视频详情解析失败');
     const tags = [...new Set((doc.querySelector('meta[name="keywords"]')?.getAttribute('content') || '').split(',').map(t => t.trim()).filter(Boolean))].map(name => ({name, keyword: name}));
     return {id, title, url: this.BASE + '/v/' + id, cover, coverAspect: 16 / 10, description: String(data.description || ''), uploaded: String(data.uploadDate || ''), tags: tags.length ? [{namespace: 'tag', label: '标签', tags}] : []};

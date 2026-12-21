@@ -47,6 +47,7 @@ bash tools/package_apple.sh
 | `clients/windows/` | WinUI 3 应用 |
 | `clients/web/` | Web 前端、服务与容器配置 |
 | `native/` | 共享 Rust 核心、网络运行时、存储和平台绑定 |
+| `backend/` | 推荐流的统一后台（Rust 与 PostgreSQL），独立的 Cargo 工作区；见[后台说明](../backend/README.md) |
 | `assets/sources/` | 站点插件，唯一的站点实现；`index.json` 是官方清单 |
 | `assets/runtime/park_runtime.js` | 插件运行时（应用与 Node 共用） |
 | `assets/i18n/` | 八种语言的界面文案，键为简体中文原文 |

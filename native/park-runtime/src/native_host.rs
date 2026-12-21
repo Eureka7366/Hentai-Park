@@ -297,7 +297,9 @@ impl NativeHost {
         if args["followRedirects"] == false {
             return Err(Error::Config);
         }
-        let browser = self.browser.as_ref().ok_or(Error::Unsupported)?;
+        if self.browser.is_none() && !call.native_browser_reads {
+            return Err(Error::Unsupported);
+        }
         let url =
             Url::parse(args["url"].as_str().ok_or(Error::Config)?).map_err(|_| Error::Config)?;
         let origin =
@@ -356,6 +358,17 @@ impl NativeHost {
                 headers.insert(key, Value::String(value.to_owned()));
             }
         }
+        let Some(browser) = self.browser.as_ref() else {
+            // 只对校验过的同源只读请求启用。禁止重放、自动跳转和插件自带的认证头。
+            if !matches!(method, Method::GET | Method::HEAD) || call.read_scope.is_some() {
+                return Err(Error::Unsupported);
+            }
+            let mut request = args;
+            request["mode"] = json!("native");
+            request["followRedirects"] = json!(false);
+            request["headers"] = Value::Object(headers);
+            return self.request(request, call);
+        };
         let configured = site_headers(&self.state.borrow().snapshot()["settings"])?;
         let mut has_site_headers = false;
         for (name, value) in &configured {
@@ -658,6 +671,39 @@ mod browser_tests {
                 json!({"status":200,"url":"https://example.com/item","headers":{"content-type":"text/html"},"bodyBase64":"T0s="}),
             )
         }
+    }
+
+    #[test]
+    fn native_browser_reads_are_opt_in_and_reject_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = Sessions::new(root.path());
+        let transport = Arc::new(Transport::new(None, Transport::public_roots()).unwrap());
+        let host = NativeHost::open(
+            root.path(),
+            "demo",
+            vec!["example.com".into()],
+            &sessions,
+            transport,
+        )
+        .unwrap();
+        let call = Invocation::new(Duration::from_secs(5));
+        let mut req = json!({"url":"https://example.com/item","origin":"https://example.com/","method":"GET"});
+        assert!(matches!(
+            host.browser_request(req.clone(), &call),
+            Err(Error::Unsupported)
+        ));
+        let call = call.with_native_browser_reads();
+        req["method"] = json!("POST");
+        assert!(matches!(
+            host.browser_request(req.clone(), &call),
+            Err(Error::Blocked)
+        ));
+        req["method"] = json!("GET");
+        req["origin"] = json!("https://other.example.com/");
+        assert!(matches!(
+            host.browser_request(req, &call),
+            Err(Error::Blocked)
+        ));
     }
 
     #[test]

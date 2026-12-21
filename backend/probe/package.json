@@ -1,0 +1,20 @@
+{
+  "name": "@hentai-park/backend-probe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "直连探针的自动运行器、本机模拟源站和端到端测试",
+  "engines": {
+    "node": ">=22.2"
+  },
+  "scripts": {
+    "probe": "node run.mjs",
+    "origin": "node mock-origin.mjs",
+    "demo": "node demo.mjs",
+    "test": "node --test --test-timeout=300000 e2e.test.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.63.0"
+  }
+}

@@ -1,0 +1,70 @@
+[package]
+name = "park-backend"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+license = "AGPL-3.0-only"
+description = "推荐流的统一后台：只发页面、数据和封面小图，视频、音频和原图永不经过"
+default-run = "park-backend"
+
+# 独立工作区：不改动仓库根目录的 Cargo.toml 与 Cargo.lock，同步上游时不产生冲突。
+# 共用依赖的版本以根目录 Cargo.lock 为准，见 README.md 的“依赖”一节。
+[workspace]
+
+[features]
+default = []
+# 演示与端到端测试用的固定数据源和宽松地址规则；不进入正式构建。
+demo = []
+
+[[bin]]
+name = "park-backend"
+path = "src/main.rs"
+
+[[bin]]
+name = "park-backend-demo"
+path = "src/bin/demo.rs"
+required-features = ["demo"]
+
+[dependencies]
+park-net = { path = "../native/park-net" }
+park-runtime = { path = "../native/park-runtime" }
+park-storage = { path = "../native/park-storage" }
+
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "matched-path"] }
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hex = "0.4"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+# 只用来做封面小图：解码源站的封面，缩小后重新编码成 JPEG。版本与仓库根目录的锁文件一致。
+base64 = "0.22"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+pin-project-lite = "0.2"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "json", "uuid", "time"] }
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net"] }
+tokio-util = "0.7"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tower-http = { version = "0.6", default-features = false, features = ["catch-panic", "timeout"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "json"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+park-backend = { path = ".", features = ["demo"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+strip = "debuginfo"

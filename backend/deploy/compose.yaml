@@ -1,0 +1,60 @@
+# 推荐流后台 + PostgreSQL。Compose v2。
+# 先把 .env.example 复制成 .env 并填好两个口令，再执行：
+#   docker compose -f backend/deploy/compose.yaml up -d --build
+# 说明见 ../docs/DEPLOYMENT.md。
+name: hentai-park-backend
+services:
+  backend:
+    image: ${PARK_BACKEND_IMAGE:-hentai-park-backend:local}
+    build:
+      context: ../..
+      dockerfile: backend/deploy/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # 口令会拼进数据库地址，只用字母和数字（openssl rand -hex 24）。
+      PARK_BACKEND_DATABASE_URL: postgres://park:${POSTGRES_PASSWORD:?请在 .env 里设置 POSTGRES_PASSWORD}@db:5432/park
+      # 不设置时管理接口整体关闭，新源无法准入。至少 24 个字符（openssl rand -hex 32）。
+      PARK_BACKEND_ADMIN_TOKEN: ${PARK_BACKEND_ADMIN_TOKEN:?请在 .env 里设置 PARK_BACKEND_ADMIN_TOKEN}
+      PARK_BACKEND_ADULT_CONFIRMED: ${PARK_BACKEND_ADULT_CONFIRMED:-0}
+      PARK_BACKEND_CRAWL_INTERVAL_SECS: ${PARK_BACKEND_CRAWL_INTERVAL_SECS:-1800}
+      PARK_BACKEND_CRAWL_PAGES: ${PARK_BACKEND_CRAWL_PAGES:-1}
+      PARK_BACKEND_THUMBS_PER_ROUND: ${PARK_BACKEND_THUMBS_PER_ROUND:-200}
+      PARK_BACKEND_THUMBS_MAX_MB: ${PARK_BACKEND_THUMBS_MAX_MB:-2048}
+      PARK_BACKEND_THUMBS_ALL: ${PARK_BACKEND_THUMBS_ALL:-1}
+      # 封面识别：三项都设置了才打开。
+      PARK_BACKEND_VISION_BASE: ${PARK_BACKEND_VISION_BASE:-}
+      PARK_BACKEND_VISION_KEY: ${PARK_BACKEND_VISION_KEY:-}
+      PARK_BACKEND_VISION_MODEL: ${PARK_BACKEND_VISION_MODEL:-}
+      PARK_BACKEND_VISION_PER_ROUND: ${PARK_BACKEND_VISION_PER_ROUND:-100}
+      PARK_BACKEND_VISION_DAILY_MAX: ${PARK_BACKEND_VISION_DAILY_MAX:-1000}
+      # 只影响后台自己向源站取列表和地址；用户的浏览器永远是自己直连源站。
+      PARK_BACKEND_PROXY: ${PARK_BACKEND_PROXY:-}
+      PARK_BACKEND_LOG: ${PARK_BACKEND_LOG:-info}
+    ports:
+      # 默认只对本机开放，由本机的反向代理（负责 HTTPS）转进来。
+      - '${PARK_BACKEND_BIND_IP:-127.0.0.1}:${PARK_BACKEND_PORT:-8787}:8787'
+    volumes:
+      - backend-data:/data
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: park
+      POSTGRES_DB: park
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 里设置 POSTGRES_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U park -d park']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+volumes:
+  backend-data:
+  db-data:
