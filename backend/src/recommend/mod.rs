@@ -379,7 +379,7 @@ pub fn recommend(
         .map(|category| category.to_string())
         .collect();
 
-    let mut chosen = Chosen::new(candidates, limit, fixed_category);
+    let mut chosen = Chosen::new(candidates, &usable, limit, fixed_category);
 
     // —— 试水：边缘化的分类里，最贴近用户兴趣标签的一条。 ——
     if !marginal.is_empty() {
@@ -487,7 +487,7 @@ pub fn recommend(
             chosen.take(index, Why::Interest, false);
         }
     } else {
-        // 主打分类拿走约三分之一；画像没攒够时不设主打。
+        // 综合页只为主打细分类保留一格，其余名额按兴趣权重分配，避免挤掉同类型的其他偏好。
         if maturity >= 0.5 {
             if let Some((main, _)) = weights
                 .iter()
@@ -495,7 +495,12 @@ pub fn recommend(
                 .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(a.0)))
             {
                 explain.main = Some(main.to_owned());
-                for _ in 0..remaining.div_ceil(3) {
+                let reserved = if chosen.kind_slots.len() > 1 {
+                    remaining.min(1)
+                } else {
+                    remaining.div_ceil(3)
+                };
+                for _ in 0..reserved {
                     match chosen.best_free(&by_category[main]) {
                         Some(index) if chosen.take(index, Why::Interest, false) => {}
                         _ => break,
@@ -525,21 +530,33 @@ pub fn recommend(
         }
     }
 
-    // 还没排满（某些分类候选不够）：不论分类，按分数补。
+    // 补位时放宽细分类上限，仍遵守媒体类型上限。连续略过可能让其他
+    // 类型都被降权，综合页先用普通候选，仍有空位再从降权分类里探索。
+    // 用户明确屏蔽的分类和标签已在召回或构建 usable 时排除。
     if chosen.len() < limit {
-        let mut rest: Vec<usize> = usable
+        let mut rest: Vec<_> = usable
             .iter()
             .copied()
-            .filter(|&index| {
-                chosen.free(index) && !marginal.contains(&candidates[index].category.as_str())
+            .filter(|&i| chosen.free(i))
+            .filter_map(|i| {
+                let demoted = marginal.contains(&candidates[i].category.as_str());
+                (!demoted || chosen.kind_slots.len() > 1).then_some((demoted, i))
             })
             .collect();
-        rest.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
-        for index in rest {
+        rest.sort_by(|&(ma, a), &(mb, b)| {
+            ma.cmp(&mb)
+                .then_with(|| scores[b].total_cmp(&scores[a]))
+                .then(a.cmp(&b))
+        });
+        for (demoted, index) in rest {
             if chosen.len() >= limit {
                 break;
             }
-            chosen.take(index, Why::Interest, true);
+            chosen.take(
+                index,
+                if demoted { Why::Explore } else { Why::Interest },
+                true,
+            );
         }
     }
 
@@ -599,6 +616,7 @@ struct Chosen<'a> {
     picks: Vec<Pick>,
     used: HashSet<usize>,
     ids: HashSet<i64>,
+    kind_slots: HashMap<&'a str, usize>,
     per_category: HashMap<&'a str, usize>,
     per_source: HashMap<&'a str, usize>,
     limit: usize,
@@ -606,7 +624,29 @@ struct Chosen<'a> {
 }
 
 impl<'a> Chosen<'a> {
-    fn new(candidates: &'a [Candidate], limit: usize, fixed_category: bool) -> Self {
+    fn new(
+        candidates: &'a [Candidate],
+        usable: &[usize],
+        limit: usize,
+        fixed_category: bool,
+    ) -> Self {
+        // 视频等形态可以横跨多个细分类，必须共用名额。按实际可选数量
+        // 预留其他类型的空间：其他类型不足半屏时，允许主类型填满余下位置。
+        let mut kind_slots = HashMap::new();
+        for &index in usable {
+            *kind_slots
+                .entry(candidates[index].kind.as_str())
+                .or_insert(0usize) += 1;
+        }
+        let target = limit.min(usable.len());
+        for count in kind_slots.values_mut() {
+            let others = usable.len() - *count;
+            *count = if fixed_category {
+                limit
+            } else {
+                target.div_ceil(2).max(target.saturating_sub(others))
+            };
+        }
         let category_cap = if fixed_category {
             limit
         } else {
@@ -617,6 +657,7 @@ impl<'a> Chosen<'a> {
             picks: Vec::with_capacity(limit),
             used: HashSet::new(),
             ids: HashSet::new(),
+            kind_slots,
             per_category: HashMap::new(),
             per_source: HashMap::new(),
             limit,
@@ -629,7 +670,10 @@ impl<'a> Chosen<'a> {
     }
 
     fn free(&self, index: usize) -> bool {
-        !self.used.contains(&index) && !self.ids.contains(&self.candidates[index].id)
+        let candidate = &self.candidates[index];
+        self.kind_slots[candidate.kind.as_str()] > 0
+            && !self.used.contains(&index)
+            && !self.ids.contains(&candidate.id)
     }
 
     fn taken_from(&self, source: &str) -> usize {
@@ -657,6 +701,7 @@ impl<'a> Chosen<'a> {
         }
         self.used.insert(index);
         self.ids.insert(candidate.id);
+        *self.kind_slots.get_mut(candidate.kind.as_str()).unwrap() -= 1;
         *self
             .per_category
             .entry(candidate.category.as_str())
@@ -670,7 +715,7 @@ impl<'a> Chosen<'a> {
     }
 }
 
-/// 排版：热门、尝鲜和试水均匀地插在兴趣格子之间，再尽量让相邻两格不是同一个分类。
+/// 排版：热门、尝鲜和试水均匀地插在兴趣格子之间，再打散同类型的内容。
 fn arrange(picks: Vec<Pick>, candidates: &[Candidate]) -> Vec<Pick> {
     let (base, special): (Vec<Pick>, Vec<Pick>) = picks
         .into_iter()
@@ -697,22 +742,33 @@ fn arrange(picks: Vec<Pick>, candidates: &[Candidate]) -> Vec<Pick> {
     spread(base, candidates)
 }
 
-/// 尽量让相邻两格不是同一个分类。
-fn spread(base: Vec<Pick>, candidates: &[Candidate]) -> Vec<Pick> {
-    let mut remaining = base;
+/// 优先交错媒体类型；同一种类型内沿用原来的细分类打散规则。
+fn spread(mut remaining: Vec<Pick>, candidates: &[Candidate]) -> Vec<Pick> {
+    let kind = |pick: &Pick| candidates[pick.index].kind.as_str();
+    let mut counts = HashMap::new();
+    for pick in &remaining {
+        *counts.entry(kind(pick)).or_insert(0usize) += 1;
+    }
     let mut out: Vec<Pick> = Vec::with_capacity(remaining.len());
     while !remaining.is_empty() {
-        let previous = out.last().map(|pick| &candidates[pick.index]);
-        let position = previous
-            .and_then(|previous| {
-                // 只往后看几格：既打散相邻重复，又不把原来的顺序搅乱。
+        let previous = out.last().map(kind);
+        // 某类型占剩余条目过半时，这一格必须优先给它，否则末尾会连成一串。
+        let urgent = counts
+            .iter()
+            .find_map(|(&k, &n)| (n > remaining.len() / 2 && Some(k) != previous).then_some(k));
+        let position = remaining
+            .iter()
+            .position(|pick| Some(kind(pick)) != previous && urgent.is_none_or(|k| kind(pick) == k))
+            .or_else(|| {
+                let previous = out.last()?;
                 remaining.iter().take(6).position(|pick| {
-                    let candidate = &candidates[pick.index];
-                    candidate.category != previous.category
+                    candidates[pick.index].category != candidates[previous.index].category
                 })
             })
             .unwrap_or(0);
-        out.push(remaining.remove(position));
+        let pick = remaining.remove(position);
+        *counts.get_mut(kind(&pick)).unwrap() -= 1;
+        out.push(pick);
     }
     out
 }

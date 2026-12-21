@@ -39,6 +39,8 @@ after(async () => {
 
 const DESKTOP = { viewport: { width: 1280, height: 800 } };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+// 原生播放控件测试不让嵌入型视频随机占据第一条；嵌入播放另有独立测试。
+const DIRECT_PLAYER = { adult: true, onboarded: true, excluded: ["jav"] };
 
 /** 开一个全新的浏览器环境（空的本机存储）。`settings` 预先写进设置；默认跳过年龄确认和首次选择。 */
 async function visit(options = DESKTOP, settings = { adult: true, onboarded: true }) {
@@ -125,6 +127,8 @@ test("选了分类就只推荐这个分类", skip, async () => {
   await tabs.getByRole("button", { name: "吃瓜" }).click();
   await onlyCategory(page, "feed");
   await page.locator('.tile[data-kind="article"] .kind-icon[aria-label="吃瓜"]').first().waitFor();
+  // 首页已曝光的作品会在未读内容耗尽后由下一次请求补齐。
+  await page.locator('.tile[data-kind="article"]').nth(1).waitFor();
   assert.equal(await page.locator('.tile[data-kind="article"]').count(), 2);
   const query = `/api/v1/search?q=${encodeURIComponent("乐队")}&limit=1`;
   const get = async (path) => (await page.request.get(stack.url + path)).json();
@@ -134,6 +138,67 @@ test("选了分类就只推荐这个分类", skip, async () => {
   assert.notEqual(first.items[0].id, second.items[0].id);
   assert.equal(second.next_offset, null);
   assert.equal((await get(query)).items[0].source, "web-article");
+  await context.close();
+});
+
+test("首页分类随返回恢复位置，点首页则回到综合", skip, async () => {
+  const { page, context } = await visit(PHONE, { adult: true, onboarded: true, watchableOnly: true });
+  const tabs = page.getByRole("navigation", { name: "分类" });
+  const main = page.getByRole("navigation", { name: "主导航" });
+  const view = page.locator(".view:not(.is-hidden)");
+  const historyLength = await page.evaluate(() => history.length);
+  await tabs.getByRole("button", { name: "视频" }).click();
+  await page.waitForURL("**/#/?category=video");
+  assert.equal(await page.evaluate(() => history.length), historyLength);
+  const link = view.locator('.tile[data-kind="video"] .tile-link[href*="category=video"]').nth(6);
+  await link.evaluate(node => node.scrollIntoView({ block: "center" }));
+  const href = await link.getAttribute("href");
+  const top = await view.evaluate(node => node.scrollTop);
+  assert.ok(top > 0);
+  assert.match(href, /category=video/);
+  const checkVideoList = async () => {
+    await tabs.getByRole("button", { name: "视频", pressed: true }).waitFor();
+    assert.equal(await link.getAttribute("href"), href);
+    assert.equal(await view.evaluate(node => node.scrollTop), top);
+  };
+  await link.click();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  await checkVideoList();
+  await main.getByRole("link", { name: "搜索" }).click();
+  await page.getByRole("searchbox").waitFor();
+  await page.goBack();
+  await checkVideoList();
+  await main.getByRole("link", { name: "搜索" }).click();
+  await page.getByRole("searchbox").waitFor();
+  const mixed = page.waitForRequest(req => req.url().endsWith("/api/v1/recommend") && req.postDataJSON().category === null);
+  await main.getByRole("link", { name: "首页", exact: true }).click();
+  await mixed;
+  await tabs.getByRole("button", { name: "综合", pressed: true }).waitFor();
+  await view.locator('.tile:not([data-kind="video"])').first().waitFor();
+  await context.close();
+});
+
+test("沉浸模式点首页取消筛选，慢速分类请求不会混入综合", skip, async () => {
+  const { page, context } = await visit(DESKTOP, { adult: true, onboarded: true, mode: "swipe" });
+  const tabs = page.getByRole("navigation", { name: "分类" });
+  await page.locator(".slide").first().waitFor();
+  const pending = Promise.withResolvers();
+  await page.route("**/api/v1/recommend", async route => {
+    if (route.request().postDataJSON().category === "novel") pending.resolve(route);
+    else await route.continue();
+  });
+  await tabs.getByRole("button", { name: "小说" }).click();
+  const held = await pending.promise;
+  const mixed = page.waitForRequest(req => req.url().endsWith("/api/v1/recommend") && req.postDataJSON().category === null);
+  await page.getByRole("link", { name: "首页", exact: true }).click();
+  assert.equal((await mixed).postDataJSON().mode, "swipe");
+  await tabs.getByRole("button", { name: "综合", pressed: true }).waitFor();
+  await page.locator(".slide").first().waitFor();
+  const titles = () => page.locator(".slide").evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
+  const before = await titles();
+  await held.continue();
+  await held.request().response();
+  assert.deepEqual(await titles(), before);
   await context.close();
 });
 
@@ -350,7 +415,7 @@ test("缩略图打开大图，左右切换后回到原位置", skip, async () =>
 });
 
 test("桌面刷流占满内容区，小说可以预览并打开", skip, async () => {
-  const { page, context } = await visit();
+  const { page, context } = await visit(DESKTOP, DIRECT_PLAYER);
   await page.getByRole("button", { name: "视频", exact: true }).click();
   await page.getByRole("button", { name: "沉浸" }).click();
   const video = page.locator(".slide-video");
@@ -545,7 +610,7 @@ test("图集显示页数，沉浸模式自动翻页，可以跳转和暂停", sk
 });
 
 test("浏览器拦截有声播放后自动静音重试", skip, async () => {
-  const { page, context } = await visit(DESKTOP, { adult: true, onboarded: true, muted: false });
+  const { page, context } = await visit(DESKTOP, { ...DIRECT_PLAYER, muted: false });
   await page.evaluate(() => {
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
@@ -566,7 +631,7 @@ test("浏览器拦截有声播放后自动静音重试", skip, async () => {
 });
 
 test("沉浸模式：一次只放一条，上下切换", skip, async () => {
-  const { page, context } = await visit(PHONE);
+  const { page, context } = await visit(PHONE, DIRECT_PLAYER);
   await page.locator(".tile").first().waitFor();
   await page.getByRole("navigation", { name: "分类" }).getByRole("button", { name: "视频", exact: true }).click();
   await page.getByRole("button", { name: "沉浸" }).click();

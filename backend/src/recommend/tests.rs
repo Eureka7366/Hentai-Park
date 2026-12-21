@@ -1,7 +1,7 @@
 use super::*;
 use rand::{rngs::StdRng, SeedableRng};
 
-const CATEGORIES: [&str; 5] = ["jav", "adult", "anime", "doujin", "asmr"];
+const CATEGORIES: [&str; 6] = ["jav", "adult", "anime", "doujin", "asmr", "novel"];
 
 /// 每个分类 60 条候选、三个站；每站前 10 条在热门榜上。
 fn catalog() -> Vec<Candidate> {
@@ -14,10 +14,11 @@ fn catalog() -> Vec<Candidate> {
                 out.push(Candidate {
                     id,
                     category: category.to_owned(),
-                    kind: if category == "doujin" {
-                        "comic"
-                    } else {
-                        "video"
+                    kind: match category {
+                        "doujin" => "comic",
+                        "asmr" => "voice",
+                        "novel" => "novel",
+                        _ => "video",
                     }
                     .to_owned(),
                     source: format!("{category}-{source}"),
@@ -199,7 +200,11 @@ fn veterans_get_their_favourites_without_losing_the_rest() {
     let jav = tally.per_category["jav"];
     let adult = tally.per_category["adult"];
     assert!(jav > adult, "jav {jav} 应当多于 adult {adult}");
-    assert!(adult > tally.per_category["asmr"]);
+    assert!(
+        adult > tally.per_category["asmr"],
+        "{:?}",
+        tally.per_category
+    );
     assert!(jav <= 15.01, "同一个分类一屏不超过一半，实际 {jav}");
     for category in CATEGORIES {
         assert!(tally.per_category[category] >= 0.5, "{category} 不该消失");
@@ -570,4 +575,83 @@ fn skin_and_region_preferences_pull_matching_items_forward() {
         .insert("tan".into(), counter(f32::NAN, -5.0, f32::INFINITY));
     let sane = share(&broken.sanitized(), tan);
     assert!((sane - before).abs() < 0.15, "{before} → {sane}");
+}
+
+#[test]
+fn mixed_pages_balance_kinds_across_categories_and_at_the_front() {
+    let pool = catalog();
+    let mut keen = Profile::default();
+    for item in &pool {
+        if item.kind == "video" {
+            keen.categories
+                .insert(item.category.clone(), counter(45.0, 4.0, 65.0));
+        }
+    }
+    let mut skipped = keen.clone();
+    for item in &pool {
+        if item.kind != "video" {
+            // 只展示过 30 次，未主动屏蔽。
+            skipped
+                .categories
+                .insert(item.category.clone(), counter(0.0, 6.0, 30.0));
+        }
+    }
+    for profile in [Profile::default(), keen, skipped] {
+        for size in [8, 30] {
+            for seed in 0..32 {
+                let page = recommend(
+                    &profile,
+                    &pool,
+                    size,
+                    false,
+                    &mut StdRng::seed_from_u64(seed),
+                );
+                let kinds: Vec<_> = page
+                    .picks
+                    .iter()
+                    .map(|pick| pool[pick.index].kind.as_str())
+                    .collect();
+                assert_eq!(kinds.len(), size);
+                for kind in &kinds {
+                    assert!(
+                        kinds.iter().filter(|k| *k == kind).count() <= size / 2,
+                        "seed {seed}: {kinds:?}"
+                    );
+                }
+                assert!(
+                    kinds.windows(2).all(|w| w[0] != w[1]),
+                    "seed {seed}: {kinds:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scarce_kind_does_not_shorten_the_page_or_override_negative_tags() {
+    let mut pool = catalog();
+    let mut others = 0;
+    for item in &mut pool {
+        if item.kind != "video" {
+            others += 1;
+            if others > 2 {
+                item.tags = vec!["skip".into()];
+            }
+        }
+    }
+    let mut profile = veteran();
+    profile.tags.insert("skip".into(), -4.0);
+    let page = recommend(&profile, &pool, 8, false, &mut StdRng::seed_from_u64(3));
+    assert_eq!(page.picks.len(), 8);
+    assert_eq!(
+        page.picks
+            .iter()
+            .filter(|p| pool[p.index].kind != "video")
+            .count(),
+        2
+    );
+    assert!(page
+        .picks
+        .iter()
+        .all(|p| !pool[p.index].tags.iter().any(|s| s == "skip")));
 }

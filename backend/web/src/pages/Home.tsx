@@ -1,23 +1,30 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 
 import { CategoryTabs } from "../components/CategoryTabs";
 import { Grid } from "../components/Grid";
 import { GridSkeleton, Notice, Spinner } from "../components/Status";
 import { useFeed } from "../feed";
-import { type Route, itemHref, useStorage } from "../hooks";
+import { type Route, itemHref, tabHref, useStorage } from "../hooks";
 import { Icon } from "../icons";
 import { updateSettings } from "../storage";
 import { Swipe } from "./Swipe";
 
 export function Home({ route, active }: { route: Route; active: boolean }) {
   const settings = useStorage();
-  const [category, setCategory] = useState<string | null>(route.tab === "home" ? route.category : null);
+  // 隐藏时保留列表和滚动位置。后退恢复原分类，主导航的 #/ 明确回到综合。
+  const lastCategory = useRef(route.tab === "home" ? route.category : null);
+  if (active) lastCategory.current = route.category;
+  const category = lastCategory.current;
+  const select = (next: string | null) => {
+    // 切换筛选只更新当前地址，不给每次点选新增一条后退记录。
+    if (next !== category) location.replace(tabHref("home", "", next));
+  };
   const mode = settings.mode;
 
   return (
     <div class={mode === "swipe" ? "home is-swipe" : "home"}>
       <header class="home-bar">
-        <CategoryTabs selected={category} select={setCategory} />
+        <CategoryTabs selected={category} select={select} />
         <div class="segmented" role="group" aria-label="浏览方式">
           <button type="button" aria-pressed={mode === "grid"} onClick={() => updateSettings({ mode: "grid" })} aria-label="格子">
             <Icon name="grid" width="18" height="18" />
@@ -28,9 +35,9 @@ export function Home({ route, active }: { route: Route; active: boolean }) {
         </div>
       </header>
       {mode === "grid" ? (
-        <GridFeed route={route} category={category} active={active} />
+        <GridFeed key={category ?? "all"} route={route} category={category} active={active} />
       ) : (
-        <Swipe route={route} category={category} active={active && route.item === null} />
+        <Swipe key={category ?? "all"} route={route} category={category} active={active} />
       )}
     </div>
   );
