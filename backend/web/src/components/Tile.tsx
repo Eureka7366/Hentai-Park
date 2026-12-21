@@ -9,6 +9,7 @@ import { recordOpen, recordImpression } from "../profile";
 import { toast } from "../toast";
 import { addHistory, getSettings, isFavourite } from "../storage";
 import type { Tile as TileData } from "../types";
+import { blankBeside, openBeside } from "../sourceWindow";
 import { type Attached, attach } from "../video";
 
 /** 封面的显示比例：知道就用真实的，否则按形态给一个常见值。限制在合理范围内。 */
@@ -222,7 +223,8 @@ function PageCount({ tile }: { tile: TileData }) {
 
 async function visitSource(tile: TileData, href: string) {
   // 点击时同步打开标签页，避免异步取地址后被浏览器拦截。
-  const tab = window.open("about:blank", "_blank");
+  // 电脑上用并排的小窗，不离开格子流。
+  const tab = blankBeside() ?? window.open("about:blank", "_blank");
   if (!tab) { location.href = href; return; }
   tab.opener = null;
   tab.document.title = "正在打开源站";
@@ -302,7 +304,7 @@ export function Tile({ tile, href, onMenu }: Props) {
         target={destination ? "_blank" : undefined} rel={destination ? "noopener noreferrer" : undefined} aria-label={tile.title} aria-busy={opening}
         onClick={(event) => {
           if (tile.way !== "external") return;
-          if (destination) return trackVisit(tile);
+          if (destination) { trackVisit(tile); openBeside(event); return; }
           event.preventDefault();
           if (opening) return;
           setOpening(true);
